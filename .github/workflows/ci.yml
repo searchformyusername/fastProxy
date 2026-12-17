@@ -47,6 +47,20 @@ jobs:
           ruff check .
           ruff format --check .
           python -m build
+          python -m pip install twine "readme_renderer[md]"
+          python -m twine check --strict dist/*
+          python - <<'PYTHON'
+          from pathlib import Path
+          from readme_renderer.markdown import render
+          from zipfile import ZipFile
+          with ZipFile(next(Path("dist").glob("*.whl"))) as wheel:
+              metadata = wheel.read(next(n for n in wheel.namelist() if n.endswith("/METADATA")))
+          assert b"Description-Content-Type: text/markdown" in metadata
+          description = metadata.decode().partition("\n\n")[2]
+          assert description.strip() == Path("PYPI.md").read_text().strip()
+          html = render(description)
+          assert html and "<img " in html and "select_gateway" in html
+          PYTHON
           python -m venv "$RUNNER_TEMP/clean"
           "$RUNNER_TEMP/clean/bin/python" -m pip install --no-deps dist/*.whl
           cd "$RUNNER_TEMP"

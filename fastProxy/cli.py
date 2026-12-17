@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from collections import Counter
@@ -10,15 +11,17 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from . import __version__
-from .fastProxy import DEFAULT_LIMIT, REQUEST_TIMEOUT, THREAD_COUNT, fetch_proxies
+from .fastProxy import DEFAULT_LIMIT, REQUEST_TIMEOUT, THREAD_COUNT, fetch_report
+from .gateway import PROVIDERS
 from .output import save_rows, write_rows
 from .proxy_sources import DEFAULT_SOURCES, SOURCES, ProxySourceManager
+from .routing import NoGatewayAvailable, select_gateway
 
 
 def _parser():
     parser = argparse.ArgumentParser(
         prog="fastproxy",
-        description="Print HTTP proxy URLs that passed an HTTPS check, fastest first.",
+        description="Find HTTP proxies or choose a configured gateway with verified HTTPS.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -35,6 +38,19 @@ def _parser():
         "-i",
         metavar="FILE",
         help="read trusted IP:port lines instead of feeds (- for stdin)",
+    )
+    group.add_argument(
+        "--provider",
+        action="append",
+        metavar="NAME",
+        help="check configured gateways in order, stopping at first success: "
+        + ", ".join(PROVIDERS),
+    )
+    parser.add_argument(
+        "--checks",
+        type=int,
+        choices=(1, 2, 3),
+        help="require consecutive successes on fresh connections (default: 1)",
     )
     parser.add_argument(
         "--check-sources",
@@ -98,9 +114,54 @@ def _report(sources):
     return int(any(result.error for result in manager.results))
 
 
+def _gateway(parser, args):
+    if (
+        args.check_sources
+        or args.country is not None
+        or args.output
+        or args.g
+        or args.a
+        or args.top is not None
+        or args.limit is not None
+        or args.workers is not None
+        or args.format == "csv"
+    ):
+        parser.error("--provider only supports --checks, --timeout and --format text or json")
+    try:
+        route = select_gateway(
+            *args.provider,
+            checks=args.checks or 1,
+            timeout=REQUEST_TIMEOUT if args.timeout is None else args.timeout,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    except NoGatewayAvailable as exc:
+        if args.format == "json":
+            print(json.dumps({"error": str(exc), "failures": exc.failures}))
+        else:
+            reasons = ", ".join(f"{name}={code}" for name, code in exc.failures.items())
+            print(f"{exc} ({reasons})", file=sys.stderr)
+        return 1
+    if args.format == "json":
+        print(
+            json.dumps(
+                {
+                    "provider": route.provider,
+                    "exit_ip": route.exit_ip,
+                    "latency_ms": route.latency_ms,
+                }
+            )
+        )
+    else:
+        print(f"{route.provider} {route.exit_ip} {route.latency_ms}ms")
+    return 0
+
+
 def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.provider:
+        return _gateway(parser, args)
     sources = args.source
     if sources and "all" in sources:
         if len(sources) != 1:
@@ -108,7 +169,8 @@ def main(argv=None):
         sources = "all"
     if args.check_sources:
         if (
-            args.input
+            args.input is not None
+            or args.checks is not None
             or args.country
             or args.output
             or args.format
@@ -135,7 +197,8 @@ def main(argv=None):
                     if args.input == "-"
                     else stack.enter_context(open(args.input, encoding="utf-8-sig"))
                 )
-            rows = fetch_proxies(
+            report = fetch_report(
+                checks=args.checks or 1,
                 c=args.workers,
                 t=args.timeout,
                 g=args.g,
@@ -146,6 +209,7 @@ def main(argv=None):
                 country=args.country,
                 top=args.top,
             )
+        rows = report.rows
         suffix = args.output.suffix.lower() if args.output else ""
         fmt = args.format or {".csv": "csv", ".json": "json"}.get(suffix, "text")
         if args.output:
@@ -155,10 +219,10 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if not rows:
-        print(
-            "No verified proxies. Check your input or run fastproxy --check-sources.",
-            file=sys.stderr,
-        )
+        details = report.failures or report.source_errors
+        reasons = ", ".join(f"{key}={details[key]}" for key in sorted(details))
+        hint = reasons or "check the input or filter"
+        print(f"No verified proxies [{report.error}]. {hint}", file=sys.stderr)
         return 1
     return 0
 
