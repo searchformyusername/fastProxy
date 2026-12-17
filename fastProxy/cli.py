@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 
 from . import __version__
-from .fastProxy import DEFAULT_LIMIT, REQUEST_TIMEOUT, THREAD_COUNT, fetch_report
+from .defaults import DEFAULT_LIMIT, DEFAULT_SOURCES, REQUEST_TIMEOUT, THREAD_COUNT
 from .gateway import PROVIDERS
 from .output import save_rows, write_rows
-from .proxy_sources import DEFAULT_SOURCES, SOURCES, ProxySourceManager
-from .routing import NoGatewayAvailable, select_gateway
 
 
 def _parser():
@@ -29,7 +26,6 @@ def _parser():
     group.add_argument(
         "--source",
         action="append",
-        choices=["all", *SOURCES],
         metavar="NAME",
         help="repeat to combine feeds, or use all (default: " + ", ".join(DEFAULT_SOURCES) + ")",
     )
@@ -101,6 +97,8 @@ def _parser():
 
 
 def _report(sources):
+    from .proxy_sources import ProxySourceManager
+
     manager = ProxySourceManager(sources or "all")
     rows = manager.fetch_all(None)
     counts = Counter(row["proxy"] for result in manager.results for row in result.rows)
@@ -115,6 +113,8 @@ def _report(sources):
 
 
 def _gateway(parser, args):
+    from .routing import NoGatewayAvailable, select_gateway
+
     if (
         args.check_sources
         or args.country is not None
@@ -163,6 +163,11 @@ def main(argv=None):
     if args.provider:
         return _gateway(parser, args)
     sources = args.source
+    if sources:
+        from .proxy_sources import SOURCES
+
+        if any(s != "all" and s not in SOURCES for s in sources):
+            parser.error("unknown --source, choose all or " + ", ".join(SOURCES))
     if sources and "all" in sources:
         if len(sources) != 1:
             parser.error("--source all cannot be combined with individual feeds")
@@ -183,6 +188,8 @@ def main(argv=None):
         ):
             parser.error("--check-sources only supports --source")
         return _report(sources)
+    from .fastProxy import fetch_report
+
     if args.input and args.country:
         parser.error("input lines have no country information")
     try:
@@ -228,7 +235,6 @@ def main(argv=None):
 
 
 def entrypoint():
-    logging.basicConfig(format="%(levelname)s: %(message)s")
     try:
         return main()
     except KeyboardInterrupt:

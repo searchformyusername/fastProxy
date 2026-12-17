@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import os
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 FIELDS = ("proxy", "type", "latency_ms", "code", "country", "anonymity", "source")
 
@@ -16,6 +13,8 @@ def write_rows(rows, stream, fmt):
         json.dump(rows, stream, indent=2)
         stream.write("\n")
     elif fmt == "csv":
+        import csv
+
         writer = csv.DictWriter(stream, fieldnames=FIELDS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
@@ -25,6 +24,9 @@ def write_rows(rows, stream, fmt):
 
 
 def save_rows(rows, path, fmt):
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = NamedTemporaryFile("w", dir=path.parent, delete=False, newline="", encoding="utf-8")

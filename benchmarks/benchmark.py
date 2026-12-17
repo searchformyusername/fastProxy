@@ -13,8 +13,6 @@ import time
 from contextlib import ExitStack
 from socketserver import StreamRequestHandler, TCPServer
 
-import trustme
-
 
 class Proxy(StreamRequestHandler):
     """Emulate the original HTTP check and a TLS origin behind CONNECT."""
@@ -25,6 +23,9 @@ class Proxy(StreamRequestHandler):
         while self.rfile.readline().strip():
             pass
         if request.startswith(b"CONNECT api.ipify.org:443 "):
+            if self.server.reject:
+                self.wfile.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                return
             self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             with self.server.context.wrap_socket(self.connection, server_side=True) as tls:
                 with tls.makefile("rb") as stream:
@@ -37,14 +38,17 @@ class Proxy(StreamRequestHandler):
             self.reply(self.connection)
 
     def reply(self, conn):
-        time.sleep(0.025)
+        if self.server.delay:
+            time.sleep(self.server.delay)
         body = b'{"ip":"1.1.1.1","origin":"1.1.1.1"}'
         conn.sendall(
             b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body
         )
 
 
-def loopback_servers(stack):
+def loopback_servers(stack, *, delay=0.025, reject=False):
+    import trustme
+
     # Only the test client trusts this throwaway CA.
     ca = trustme.CA()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -54,6 +58,7 @@ def loopback_servers(stack):
     for _ in range(32):
         server = stack.enter_context(TCPServer(("127.0.0.1", 0), Proxy))
         server.context = ctx
+        server.reject, server.delay = reject, delay
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         stack.callback(server.shutdown)
         proxies.append(dict(ip="127.0.0.1", port=str(server.server_address[1]), https=False))

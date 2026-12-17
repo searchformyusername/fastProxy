@@ -334,3 +334,87 @@ def test_trickling_tls_feed_cannot_extend_deadline(monkeypatch):
         finally:
             worker.join(4)
             assert not worker.is_alive()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "008.8.8.8:80",
+        "127.000.000.001:80",
+        "8.8.8.08:443",
+        "8.8.8:80",
+        "8.8.8.256:80",
+        "8.8.8.8.:80",
+        "8.8.8.8\0:80",
+        "8.8.8.8:80\0",
+        "0x7f.0.0.1:80",
+        "2130706433:80",
+        "８.8.8.8:80",
+    ],
+)
+def test_only_canonical_ipv4_passes_even_for_trusted_input(bad):
+    assert normalize(bad, "input") is None
+    assert normalize(bad, "feed") is None
+
+
+def test_country_filter_precedes_duplicate_suppression():
+    items = [
+        {"proxy": "8.8.8.8:8080", "country": "FR"},
+        {"proxy": " HTTP://8.8.8.8:08080 ", "country": "United States", "code": "us"},
+        {"ip": "8.8.8.8", "port": 8080, "country": "US"},
+    ]
+    assert list(candidates(items, "feed", "US")) == [
+        {
+            "proxy": "8.8.8.8:8080",
+            "ip": "8.8.8.8",
+            "port": "8080",
+            "country": "United States",
+            "code": "US",
+            "anonymity": "unknown",
+            "source": "feed",
+        }
+    ]
+
+
+def test_limited_plain_feed_preserves_splitlines_boundaries(monkeypatch):
+    separators = (
+        "\n",
+        "\r",
+        "\r\n",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+    )
+    text = "bad\r\n" + "".join(f"8.8.4.4:{i}{sep}" for i, sep in enumerate(separators, 1))
+    text += "\n8.8.4.4:80"
+    monkeypatch.setattr(manager, "_download", lambda url, context: text)
+    collector = ProxySourceManager("monosans")
+    assert collector.fetch_all(12) == collector.fetch_all(None)
+    assert [row["port"] for row in collector.fetch_all(3)] == ["1", "2", "3"]
+
+
+def test_html_rows_can_span_chunks_and_small_samples_stop_early(monkeypatch):
+    # Place the first endpoint across the first 4096-character boundary.
+    text = " " * (4096 - HTML.index("1.1.1.1") - 3) + HTML + " " * 20000
+    chunks = []
+    original = feeds._Table.feed
+
+    def feed(parser, chunk):
+        chunks.append(len(chunk))
+        return original(parser, chunk)
+
+    monkeypatch.setattr(feeds._Table, "feed", feed)
+    monkeypatch.setattr(manager, "_download", lambda url, context: text)
+    collector = ProxySourceManager("free-proxy-list")
+    first = collector.fetch_all(1)
+    assert [r["proxy"] for r in first] == ["1.1.1.1:80"]
+    assert len(chunks) > 1 and sum(chunks) < len(text)
+    chunks.clear()
+    all_rows = collector.fetch_all(None)
+    assert first == all_rows[:1] and len(all_rows) == 2
+    assert sum(chunks) == len(text)

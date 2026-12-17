@@ -170,3 +170,22 @@ def test_success_with_partial_failures_is_quiet(monkeypatch, capsys):
     out, err = capsys.readouterr()
     assert json.loads(out) == [] and "sources_unavailable" in err
     assert "upstream details" not in err and "monosans=network" in err
+
+
+def test_lazy_exports_and_module_compatibility():
+    script = """
+import sys
+import fastProxy
+assert "fastProxy.verification" not in sys.modules
+assert set(fastProxy.__all__) <= set(dir(fastProxy))
+assert fastProxy.fastProxy.fetch_proxies is fastProxy.fetch_proxies
+assert "fastProxy.proxy_sources" not in sys.modules
+assert fastProxy.fetch_proxies(proxies=[]) == []
+assert "fastProxy.proxy_sources" not in sys.modules
+assert fastProxy.proxy_sources.ProxySourceManager is fastProxy.ProxySourceManager
+assert fastProxy.logger.name == "fastProxy"
+assert not hasattr(fastProxy, "unknown")
+from fastProxy import *
+assert all(globals()[name] is getattr(fastProxy, name) for name in fastProxy.__all__)
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)

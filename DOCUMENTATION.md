@@ -17,13 +17,13 @@ Run `python3 -m fastProxy` from the clone. Installing with `python3 -m pip insta
 | Send JSON to a pipeline | `--format json` |
 | Replace a file with this run's results | `-o results.csv`, `-o results.json` or `-o results.txt` |
 
-The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Allow up to 64 workers. The timeout covers each proxy’s entire check, including TCP, CONNECT, TLS and the echo response. Use `--checks 1` (default), `2` or `3`. Each check has its own deadline. The whole run can take longer when there are several rounds of checks.
+The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Version 2.2 raises the default worker limit from 8 to 20. Choose 1–64 with `--workers` or Python’s `c` option. On a shared network or when running several calls at once, use `--workers 8` to keep the previous per-call limit. The timeout covers each proxy’s entire check, including TCP, CONNECT, TLS and the echo response. Use `--checks 1` (default), `2` or `3`. Each check has its own deadline. The whole run can take longer when there are several rounds of checks.
 
 For discovery, the CLI accepts one IPv4 address and port per line, with an optional `http://` prefix. It skips invalid entries, hostnames, credentials, IPv6 and SOCKS. Use a trusted file because explicit input can include local addresses. Public feeds cannot direct checks to local or private addresses. Link-local addresses are always excluded.
 
 ## Understand the results
 
-fastProxy opens an HTTP CONNECT tunnel to `api.ipify.org:443`, verifies the site's TLS certificate and checks the complete JSON response for a public IP. It rejects redirects, malformed bodies, certificate errors and plaintext-only proxies. The test covers one destination at one point in time. It cannot establish anonymity, future uptime or reachability of another site.
+fastProxy opens an HTTP CONNECT tunnel to `api.ipify.org:443`, verifies the site's TLS certificate and checks the complete JSON response for a public IP. It rejects redirects, malformed bodies, certificate errors and plaintext-only proxies. CONNECT and echo responses each have a 64 KiB limit including headers and framing. The decoded echo body is limited to 256 bytes. The test covers one destination at one point in time. It cannot establish anonymity, future uptime or reachability of another site.
 
 - Text output gives one `http://IPv4:port` URL per line. Use this scheme to connect to the HTTP proxy even for an HTTPS destination.
 - JSON includes `proxy`, `ip`, `port`, `type`, `latency_ms`, `code`, `country`, `anonymity` and `source`. The `type` field describes the verified HTTPS capability. Latency is the mean of successful checks, including CONNECT, TLS and the echo request.
