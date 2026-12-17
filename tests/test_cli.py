@@ -189,3 +189,21 @@ from fastProxy import *
 assert all(globals()[name] is getattr(fastProxy, name) for name in fastProxy.__all__)
 """
     subprocess.run([sys.executable, "-c", script], check=True)
+
+
+def test_proxifly_socks_health_and_selection(checked, monkeypatch, capsys):
+    def download(url, ctx):
+        if url.endswith("/socks5/data.txt"):
+            return "socks5://8.8.8.8:1080"
+        return "1.1.1.1:80" if "monosans" in url else ""
+
+    monkeypatch.setattr(manager, "_download", download)
+    assert cli.main(["--check-sources", "--source", "proxifly-socks5"]) == 0
+    assert "1 distinct candidates. No proxies tested." in capsys.readouterr().out
+    for flags in [[], ["--source", "all"]]:
+        assert cli.main(["--check-sources", *flags]) == 1  # Other feeds are empty.
+        assert "proxifly-socks5" in capsys.readouterr().out
+        assert cli.main(flags) == 0
+        assert capsys.readouterr().out == "http://1.1.1.1:80\n"
+    assert cli.main(["--source", "proxifly-socks5", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["proxy"] == "socks5h://8.8.8.8:1080"

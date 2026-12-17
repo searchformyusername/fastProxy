@@ -19,7 +19,7 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog="fastproxy",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="Find HTTP proxies or verify a configured HTTP or SOCKS5 gateway.",
+        description="Find HTTP or SOCKS5 proxies or verify a configured gateway.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -28,7 +28,10 @@ def _parser():
         "--source",
         action="append",
         metavar="NAME",
-        help="repeat to combine feeds, or use all (default: " + ", ".join(DEFAULT_SOURCES) + ")",
+        help="repeat to combine feeds, use all for all HTTP feeds or proxifly-socks5 for SOCKS5 "
+        + "(default: "
+        + ", ".join(DEFAULT_SOURCES)
+        + ")",
     )
     group.add_argument(
         "--input",
@@ -109,9 +112,9 @@ def _parser():
 
 
 def _report(sources):
-    from .proxy_sources import ProxySourceManager
+    from .proxy_sources import SOURCES, ProxySourceManager
 
-    manager = ProxySourceManager(sources or "all")
+    manager = ProxySourceManager(tuple(SOURCES) if not sources or sources == "all" else sources)
     rows = manager.fetch_all(None)
     counts = Counter(row["proxy"] for result in manager.results for row in result.rows)
     print(f"{'Source':18} {'Rows':>7} {'Exclusive':>10} {'Time':>10}")

@@ -313,3 +313,21 @@ def test_nested_network_reply_isolated(monkeypatch):
         with pytest.raises(NoGatewayAvailable) as error:
             select_gateway(gateway(server, name="mullvad"))
         assert error.value.failures == {"mullvad": "invalid_echo"}
+
+
+def test_proxifly_socks_end_to_end(monkeypatch, capsys):
+    from fastProxy import verification
+    from fastProxy.proxy_sources import manager
+
+    with proxy(monkeypatch) as server:
+        monkeypatch.setattr(manager, "_download", lambda *_: "socks5://8.8.8.8:1080\n")
+        connect = verification._connect
+
+        def loopback(host, port, end):
+            assert (host, port) == ("8.8.8.8", 1080)
+            return connect("127.0.0.1", server.port, end)
+
+        monkeypatch.setattr(verification, "_connect", loopback)
+        assert cli.main(["--source", "proxifly-socks5", "--checks", "2"]) == 0
+        assert capsys.readouterr().out == "socks5h://8.8.8.8:1080\n"
+        assert server.targets == [("api.ipify.org", 443)] * 2
