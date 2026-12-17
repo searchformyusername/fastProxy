@@ -16,7 +16,7 @@ cd fastProxy
 python3 -m fastProxy --top 3
 ```
 
-This checks up to 20 candidates from five free feeds against [ipify](https://www.ipify.org/) over HTTPS. Results are sorted by latency. An empty list means none passed this time.
+This checks up to 20 candidates from five free feeds in parallel against [ipify](https://www.ipify.org/) over HTTPS. Use `--workers 8` to limit simultaneous connections. Results are sorted by latency. An empty list means none passed this time.
 
 **Public proxies are untrusted.** Use only proxies you have permission to use. Keep passwords, cookies and private traffic off them.
 
