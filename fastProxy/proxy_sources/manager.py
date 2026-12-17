@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
-import logging
+import socket
 import ssl
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
-from itertools import islice, zip_longest
+from itertools import chain, islice, zip_longest
 from time import perf_counter
 from urllib.parse import urlsplit
 
-from ..candidates import candidates, country_code
+from ..candidates import candidates, country_code, normalize
+from ..transport import deadline, read_bounded
 from .feeds import DEFAULT_SOURCES, SOURCES
 
-logger = logging.getLogger(__name__)
+FEED_TIMEOUT = 6
 MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -28,35 +29,58 @@ class SourceResult:
     error: str = ""
 
 
+class _FeedStatus(Exception):
+    """A non-success status from a feed's HTTPS origin."""
+
+
 def _download(url: str, context: ssl.SSLContext) -> str:
     # Connect only to the configured HTTPS origin. Do not follow feed redirects.
     parsed = urlsplit(url)
     path = parsed.path + ("?" + parsed.query if parsed.query else "")
-    with closing(HTTPSConnection(parsed.hostname, timeout=6, context=context)) as conn:
-        conn.request("GET", path, headers={"User-Agent": "fastProxy/2"})
-        with conn.getresponse() as response:
-            if response.status != 200:
-                raise OSError(f"HTTP {response.status}")
-            body = response.read(MAX_BYTES + 1)
-            if len(body) > MAX_BYTES:
-                raise ValueError("feed exceeds 2 MiB")
-            return body.decode("utf-8-sig")
+    end = perf_counter() + FEED_TIMEOUT
+    with closing(
+        HTTPSConnection(parsed.hostname, port=parsed.port, timeout=FEED_TIMEOUT, context=context)
+    ) as conn:
+        conn.connect()
+        with deadline(conn.sock, end):
+            conn.request("GET", path, headers={"User-Agent": "fastProxy/2"})
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise _FeedStatus(response.status)
+                body = read_bounded(response, MAX_BYTES)
+    return body.decode("utf-8-sig")
 
 
 def _fetch(name, context, limit, country):
     source = SOURCES[name]
     start = perf_counter()
     error = ""
+    rows = []
     try:
-        data = source.parse(_download(source.url, context))
-        rows = list(islice(candidates(data, name, country), limit))
-        if not rows and not country:
-            error = "no usable HTTP rows"
-    except (HTTPException, OSError, ValueError, RecursionError) as exc:
-        error = str(exc)
-        rows = []
-    if error:
-        logger.warning("%s: %s", name, error)
+        text = _download(source.url, context)
+    except _FeedStatus as exc:
+        error = f"http_{exc.args[0]}"
+    except (TimeoutError, socket.timeout):
+        error = "timeout"
+    except ssl.SSLError:
+        error = "tls"
+    except (HTTPException, ValueError):
+        error = "invalid_response"
+    except OSError:
+        error = "network"
+    else:
+        try:
+            # An empty source is an error. A healthy source with no matches
+            # for the requested country is a normal result.
+            data = iter(source.parse(text))
+            first = next((item for item in data if normalize(item, name)), None)
+            if first is None:
+                error = "empty_feed"
+            else:
+                selected = candidates(chain((first,), data), name, country)
+                rows = list(islice(selected, limit))
+        except (ValueError, RecursionError):
+            error = "invalid_feed"
     return SourceResult(name, rows, round((perf_counter() - start) * 1000), error)
 
 
