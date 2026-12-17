@@ -124,3 +124,49 @@ def test_no_validation_options_in_health_report(flag):
     with pytest.raises(SystemExit) as exc:
         cli.main(["--check-sources", flag, "2"])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--source", "geonode"],
+        ["--input", "-"],
+        ["--check-sources"],
+        ["--country", "US"],
+        ["--format", "csv"],
+        ["-a"],
+        ["--workers", "2"],
+        ["--timeout", "0"],
+        [],
+    ],
+)
+def test_provider_config_errors_are_safe(extra, monkeypatch, capsys):
+    monkeypatch.delenv("WEBSHARE_PORT", raising=False)
+    monkeypatch.setenv("WEBSHARE_PASSWORD", "my_secret")
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--provider", "webshare", *extra])
+    assert error.value.code == 2
+    assert "my_secret" not in capsys.readouterr().err
+
+
+def test_success_with_partial_failures_is_quiet(monkeypatch, capsys):
+    from fastProxy.verification import CheckFailed
+
+    def verify(host, *args):
+        if host == "8.8.8.8":
+            raise CheckFailed("timeout")
+        return "9.9.9.9", 1
+
+    def download(url, context):
+        if "monosans" in url:
+            raise OSError("upstream details")
+        return "1.1.1.1:80\n8.8.8.8:80"
+
+    monkeypatch.setattr(manager, "_download", download)
+    monkeypatch.setattr(core, "verify", verify)
+    assert cli.main(["--source", "monosans", "--source", "dahono"]) == 0
+    assert capsys.readouterr() == ("http://1.1.1.1:80\n", "")
+    assert cli.main(["--source", "monosans", "--format", "json"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == [] and "sources_unavailable" in err
+    assert "upstream details" not in err and "monosans=network" in err

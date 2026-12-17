@@ -1,14 +1,21 @@
 """Feed regressions use miniature examples of the published formats."""
 
 import json
+import ssl
 import threading
+import time
+from http.client import HTTPResponse
+from io import BytesIO
+from socketserver import StreamRequestHandler, TCPServer
 from unittest.mock import MagicMock
 
 import pytest
+import trustme
 
-from fastProxy import ProxySourceManager
+from fastProxy import ProxySourceManager, transport
 from fastProxy.candidates import candidates, normalize
 from fastProxy.proxy_sources import DEFAULT_SOURCES, SOURCES, feeds, manager
+from fastProxy.transport import read_bounded
 
 HTML = """
 <table><tr><td>8.8.8.8:8080</td><td>US</td><td>Preview</td><td>now</td></tr></table>
@@ -150,11 +157,25 @@ def test_filter_before_limit_skips_plain_feeds(monkeypatch):
     assert not manager_obj.fetch_all(1, country="FR")
     assert not manager_obj.results[0].error
 
+    monkeypatch.setattr(manager, "_download", lambda url, context: '{"data":[]}')
+    assert not manager_obj.fetch_all(1, country="FR")
+    assert manager_obj.results[0].error == "empty_feed"
+
 
 @pytest.mark.parametrize(
-    "failure", ["garbage", "{}", '{"data":[]}', '{"data":{}}', TimeoutError("timeout")]
+    ("failure", "code"),
+    [
+        ("garbage", "invalid_feed"),
+        ("{}", "invalid_feed"),
+        ('{"data":[]}', "empty_feed"),
+        ('{"data":{}}', "invalid_feed"),
+        (TimeoutError("private diagnostics"), "timeout"),
+        (ssl.SSLError("private diagnostics"), "tls"),
+        (OSError("private diagnostics"), "network"),
+        (ValueError("private diagnostics"), "invalid_response"),
+    ],
 )
-def test_source_failures_are_isolated(failure, monkeypatch):
+def test_source_failures_are_isolated(failure, code, monkeypatch, caplog):
     def download(url, context):
         if "monosans" in url:
             return PLAIN
@@ -165,18 +186,41 @@ def test_source_failures_are_isolated(failure, monkeypatch):
     monkeypatch.setattr(manager, "_download", download)
     collector = ProxySourceManager(["geonode", "monosans"])
     assert collector.fetch_all()[0]["proxy"] == "8.8.8.8:8080"
-    assert collector.results[0].error
+    assert collector.results[0].error == code
+    assert not caplog.records
+
+
+def test_malformed_html_isolated_on_legacy_parsers(monkeypatch):
+    def malformed(self, text):
+        raise NotImplementedError("subclasses of ParserBase must override error()")
+
+    monkeypatch.setattr(feeds._Table, "feed", malformed)
+    monkeypatch.setattr(manager, "_download", lambda *args: PLAIN)
+    collector = ProxySourceManager(["free-proxy-list", "monosans"])
+    assert collector.fetch_all()[0]["proxy"] == "8.8.8.8:8080"
+    assert collector.results[0].error == "invalid_feed"
 
 
 @pytest.mark.parametrize(
-    ("status", "body"), [(429, b""), (302, b""), (200, b"x" * (manager.MAX_BYTES + 1))]
+    ("status", "body", "error"),
+    [
+        (200, GEO.encode("utf-8-sig"), ""),
+        (429, b"", "http_429"),
+        (302, b"", "http_302"),
+        (200, b"x" * (manager.MAX_BYTES + 1), "invalid_response"),
+    ],
 )
-def test_download_bounds_and_no_redirects(monkeypatch, status, body):
+def test_download_bounds_and_no_redirects(monkeypatch, status, body, error):
     connection = MagicMock()
     response = connection.getresponse.return_value.__enter__.return_value
     response.status, response.read.return_value = status, body
+    response.headers.defects = []
+    response.getheader.return_value = None
     monkeypatch.setattr(manager, "HTTPSConnection", lambda *args, **kwargs: connection)
-    assert not ProxySourceManager("geonode").fetch_all()
+    collector = ProxySourceManager("geonode")
+    rows = collector.fetch_all()
+    assert len(rows) == (0 if error else 2)
+    assert collector.results[0].error == error
     connection.request.assert_called_once()
     connection.close.assert_called_once()
     if status == 200:
@@ -194,3 +238,99 @@ def test_source_selection():
         ProxySourceManager().fetch_all(0)
     with pytest.raises(ValueError):
         ProxySourceManager("monosans").fetch_all(country="US")
+
+
+def response_from_bytes(wire):
+    sock = MagicMock()
+    sock.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\n" + wire)
+    response = HTTPResponse(sock)
+    response.begin()
+    return response
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b"Content-Length: 4\r\n\r\nabc",
+        b"Content-Length: x\r\n\r\nabc",
+        b"Content-Length: -1\r\n\r\nabc",
+        b"Content-Length: +3\r\n\r\nabc",
+        b"Content-Length: 0_3\r\n\r\nabc",
+        b"Content-Length: 3\r\nContent-Length: 4\r\n\r\nabc",
+        b"Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        b"Content-Length: 17\r\n\r\nabc",
+        b"Transfer-Encoding: gzip\r\n\r\nabc",
+        b"Content-Encoding: gzip\r\n\r\nabc",
+        b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+        b"\r\n" + b"x" * 17,
+    ],
+)
+def test_bounded_read_rejects_invalid_framing_and_overflow(wire):
+    with response_from_bytes(wire) as response, pytest.raises(ValueError):
+        read_bounded(response, 16)
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b"Content-Length: 3\r\n\r\nabc",
+        b"Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n",
+        b"Connection: close\r\n\r\nabc",
+    ],
+)
+def test_bounded_read_accepts_exact_limit(wire):
+    with response_from_bytes(wire) as response:
+        assert read_bounded(response, 3) == b"abc"
+
+
+def test_deadline_rejects_late_connect_and_late_read(monkeypatch):
+    clock = iter([10, 2, 11])
+    monkeypatch.setattr(transport, "perf_counter", lambda: next(clock))
+    with pytest.raises(TimeoutError), transport.deadline(MagicMock(), 10):
+        pytest.fail("request started after deadline")
+    with pytest.raises(TimeoutError), transport.deadline(MagicMock(), 10):
+        pass
+
+
+def test_trickling_tls_feed_cannot_extend_deadline(monkeypatch):
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ca = trustme.CA()
+    ca.issue_cert("127.0.0.1").configure_cert(server_context)
+    ca.configure_trust(client_context)
+    started = threading.Event()
+
+    class SlowFeed(StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(2)
+            with server_context.wrap_socket(self.connection, server_side=True) as tls:
+                with tls.makefile("rb") as stream:
+                    while stream.readline().strip():
+                        pass
+                tls.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n8.8.8.8:80\n")
+                started.set()
+                # A complete row is already present. An interrupted read must
+                # still be reported as a timeout, even with no Content-Length.
+                for _ in range(20):
+                    time.sleep(0.08)
+                    try:
+                        tls.sendall(b" ")
+                    except OSError:
+                        break
+
+    with TCPServer(("127.0.0.1", 0), SlowFeed) as server:
+        server.timeout = 3
+        url = f"https://127.0.0.1:{server.server_address[1]}/"
+        monkeypatch.setitem(SOURCES, "local", feeds.Source(url))
+        monkeypatch.setattr(manager, "FEED_TIMEOUT", 0.3)
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        try:
+            result = manager._fetch("local", client_context, None, None)
+            assert started.is_set()
+            assert result.rows == []
+            assert result.error == "timeout"
+            assert result.elapsed_ms < 1200
+        finally:
+            worker.join(4)
+            assert not worker.is_alive()

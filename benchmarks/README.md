@@ -52,3 +52,16 @@ A second experiment ran the same 32 local TLS checks with a concurrency limit of
 For this workload, extra processes cost more to start than they saved. Native async offered no speed gain at eight concurrent connections. The shared checker keeps the runtime dependency-free and lets event-loop applications await results. The small differences between Python builds may reflect run-to-run variation. This experiment does not predict throughput for higher concurrency or a long-lived process pool.
 
 To reproduce on a POSIX system, install the checkout with `python -m pip install ".[dev]"` in each environment. For regular CPython, add `python -m pip install aiohttp==3.14.5` and run `python benchmarks/concurrency.py`. With free-threaded CPython, run `python benchmarks/concurrency.py --threads-only`. The script reports whether the GIL is enabled.
+
+## Cost of the 2.1 checks
+
+On December 17, 2026, I ran the same loopback benchmark against the `v2.0.0` tag and the 2.1 implementation on the same macOS arm64 host with CPython 3.14.11. Each run checked 32 addresses once. No external providers were involved.
+
+| Median | 2.0.0 | 2.1.0 |
+| --- | ---: | ---: |
+| One worker | 990.8 ms | 1,005.4 ms |
+| Eight workers | 131.2 ms | 131.3 ms |
+| Import | 29.4 ms | 29.1 ms |
+| Peak process memory at import | 27.3 MiB | 27.5 MiB |
+
+The eight-worker difference was smaller than the run-to-run variation. The single-worker run took 1.5% longer. These numbers describe the default one-check path only. Selecting `--checks 2` adds a second connection for each candidate that passes the first check.

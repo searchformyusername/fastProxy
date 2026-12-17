@@ -38,8 +38,12 @@ class _Table(HTMLParser):
 
 def free_proxy_list(text: str):
     table = _Table()
-    table.feed(text)
-    table.close()
+    try:
+        table.feed(text)
+        table.close()
+    except (AssertionError, NotImplementedError) as exc:
+        # Older HTMLParser versions fail on malformed marked sections.
+        raise ValueError("invalid HTML") from exc
     for cells in table.rows:
         if len(cells) >= 7 and cells[1].lower() in ("http", "https"):
             endpoint = cells[0]

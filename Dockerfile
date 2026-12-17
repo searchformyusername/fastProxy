@@ -4,7 +4,7 @@ WORKDIR /app
 COPY fastProxy/ fastProxy/
 
 FROM base AS test
-COPY pyproject.toml README.md LICENSE cli.py ./
+COPY pyproject.toml README.md PYPI.md LICENSE cli.py ./
 RUN python -m pip install --no-cache-dir ".[dev]"
 COPY tests/ tests/
 CMD ["python", "-m", "pytest", "-q", "--cov=fastProxy", "--cov-report=term-missing"]
