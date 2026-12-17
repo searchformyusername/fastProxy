@@ -67,6 +67,24 @@ results = fetch_proxies(proxies=candidates, c=8, t=4, top=3)
 - `g=True` saves verified results to `proxy_list/working_proxies.csv`. `a=True` independently saves selected, unverified candidates to `proxy_list/all_proxies.csv`. Both default to false. Update readers for the new CSV columns.
 - The old HTTP fallback is gone. Successful results must pass the HTTPS check.
 
+## Async applications
+
+```python
+import asyncio
+
+from fastProxy import fetch_proxies_async
+
+
+async def main():
+    rows = await fetch_proxies_async(country="DE", max_proxies=20, top=3)
+    print(rows)
+
+
+asyncio.run(main())
+```
+
+Inside a running event loop, call `await fetch_proxies_async(...)` directly. It uses [asyncio.to_thread](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) to run the same bounded checker off the event loop. Each call has its own worker limit, so prefer one call for a list of addresses. Cancellation stops dispatching new checks. In-flight network operations can finish under their socket timeouts and writes already started can complete.
+
 ## Development
 
 In a virtual environment, run

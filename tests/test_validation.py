@@ -1,5 +1,6 @@
 """Exercise actual CONNECT, TLS, echo validation and worker limits on loopback."""
 
+import asyncio
 import csv
 import ssl
 import threading
@@ -11,7 +12,7 @@ import pytest
 import trustme
 
 from fastProxy import fastProxy as core
-from fastProxy import fetch_proxies
+from fastProxy import fetch_proxies, fetch_proxies_async
 
 
 class Tunnel(StreamRequestHandler):
@@ -206,3 +207,65 @@ def test_slow_proxy_does_not_block_later_work(monkeypatch):
 
     monkeypatch.setattr(core, "_check", check)
     assert not fetch_proxies(c=2, proxies=[f"127.0.0.1:{i}" for i in range(1, 13)])
+
+
+def test_async_verified_tunnel(monkeypatch):
+    with tunnel() as (proxy, cert, requests):
+        trust_test_ca(monkeypatch, cert)
+        rows = asyncio.run(fetch_proxies_async(proxies=proxy, t=2, top=1))
+        assert len(requests) == 2 and rows[0]["proxy"] == proxy
+
+
+def test_async_propagates_validation_errors():
+    with pytest.raises(ValueError, match="workers"):
+        asyncio.run(fetch_proxies_async(c=0))
+
+
+def test_async_cancellation_keeps_loop_responsive_and_stops_new_work(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    checked = []
+
+    def check(row, timeout, context):
+        checked.append(row["port"])
+        started.set()
+        assert release.wait(3)
+        return {**row, "latency_ms": 1}
+
+    monkeypatch.setattr(core, "_check", check)
+
+    async def cancel():
+        task = asyncio.create_task(
+            fetch_proxies_async(c=1, g=True, proxies=["127.0.0.1:1", "127.0.0.1:2"])
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(cancel())
+    assert checked == ["1"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_async_concurrent_calls_keep_results_separate(monkeypatch):
+    barrier = threading.Barrier(2, timeout=3)
+
+    def check(row, timeout, context):
+        barrier.wait()
+        return {**row, "latency_ms": timeout}
+
+    monkeypatch.setattr(core, "_check", check)
+
+    async def both():
+        return await asyncio.gather(
+            fetch_proxies_async(proxies=["127.0.0.1:1"], t=1),
+            fetch_proxies_async(proxies=["127.0.0.1:2"], t=2),
+        )
+
+    first, second = asyncio.run(both())
+    assert [(row["port"], row["latency_ms"]) for row in first + second] == [("1", 1), ("2", 2)]

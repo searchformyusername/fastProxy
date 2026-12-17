@@ -37,3 +37,18 @@ The dependency count comes from installing each wheel in a separate clean enviro
 On December 17, both original adapters produced zero rows. The HTML feed had combined IP and port in one cell, and the old GeoNode query returned an empty list. The new `--check-sources` run found 11,467 distinct candidates across 12 feeds on macOS. A separate Docker run found 11,504.
 
 A default check sampled 20 candidates from five feeds and verified 8 in 9.83 seconds. Eight timed out, two had connection errors and two had TLS errors. These snapshots depend on network conditions and the lists at the time. The repeatable speed comparison above uses only loopback servers.
+
+## Choosing a concurrency model
+
+A second experiment ran the same 32 local TLS checks with a concurrency limit of eight. Each method had one warm-up and five interleaved runs. Both the server and client used the listed CPython build. Timings include starting and stopping each pool or event loop.
+
+| Method | CPython 3.14.11 median | Free-threaded 3.14.11 median |
+| --- | ---: | ---: |
+| Bounded thread pool | 128.4 ms | 125.0 ms |
+| Async API backed by the same pool | 129.6 ms | 122.5 ms |
+| Native asyncio with aiohttp 3.14.5 | 136.9 ms | — |
+| Eight spawned worker processes | 258.1 ms | — |
+
+For this workload, extra processes cost more to start than they saved. Native async offered no speed gain at eight concurrent connections. The shared checker keeps the runtime dependency-free and lets event-loop applications await results. The small differences between Python builds may reflect run-to-run variation. This experiment does not predict throughput for higher concurrency or a long-lived process pool.
+
+To reproduce on a POSIX system, install the checkout with `python -m pip install ".[dev]"` in each environment. For regular CPython, add `python -m pip install aiohttp==3.14.5` and run `python benchmarks/concurrency.py`. With free-threaded CPython, run `python benchmarks/concurrency.py --threads-only`. The script reports whether the GIL is enabled.

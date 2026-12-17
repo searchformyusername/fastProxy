@@ -36,6 +36,8 @@ for row in fetch_proxies(max_proxies=20, top=3):
     print(row["proxy"], row["latency_ms"])
 ```
 
+In an async application, import `fetch_proxies_async` from `fastProxy` and use `await fetch_proxies_async(top=3)` with the same options.
+
 Run from the clone, or install with `python3 -m pip install .` in a virtual environment to use the `fastproxy` command anywhere.
 
 ## Docker
@@ -48,7 +50,7 @@ docker run --rm fastproxy --top 3 --format json
 <details>
 <summary>Optional paid gateway · ProxyField with Python Requests</summary>
 
-If you already use [ProxyField](https://proxyfield.io/integrations/python-requests), you can check its residential gateway directly. This standalone example needs `python3 -m pip install requests` and a [paid account](https://proxyfield.io/pricing). fastProxy never sends your credentials to the public feeds.
+If you already use [ProxyField](https://proxyfield.io/integrations/python-requests), you can check its residential gateway directly. This standalone example needs `python3 -m pip install requests` and a [paid account](https://proxyfield.io/pricing). It runs independently of fastProxy and its public feeds.
 
 ```python
 from getpass import getpass

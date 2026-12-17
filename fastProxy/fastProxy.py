@@ -1,4 +1,4 @@
-"""Synchronous API. Each call owns its workers, TLS context and results."""
+"""Synchronous and async APIs. Each call owns its workers, TLS context and results."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
 from ipaddress import ip_address
 from itertools import islice
+from threading import Event
 from time import perf_counter
 
 from .candidates import candidates, country_code
@@ -51,9 +52,9 @@ def _check(row: dict, timeout: float, context: ssl.SSLContext) -> dict | None:
     return {**row, "type": "https", "latency_ms": round((perf_counter() - start) * 1000, 2)}
 
 
-def _validate(rows, workers, timeout):
+def _validate(rows, workers, timeout, stop):
     """Refill idle slots immediately without scheduling the whole input at once."""
-    if not rows:
+    if not rows or stop.is_set():
         return
     context = ssl.create_default_context()
     remaining = iter(rows)
@@ -61,6 +62,8 @@ def _validate(rows, workers, timeout):
         pending = {pool.submit(_check, row, timeout, context) for row in islice(remaining, workers)}
         while pending:
             done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            if stop.is_set():
+                return
             for row in islice(remaining, len(done)):
                 pending.add(pool.submit(_check, row, timeout, context))
             for future in done:
@@ -87,6 +90,40 @@ def fetch_proxies(
     proxies (IP:port strings or mappings), no feeds are contacted. g exports working
     proxies and a exports all selected candidates before validation.
     """
+    return _fetch(
+        Event(), c, t, g, a, proxies, max_proxies, country=country, sources=sources, top=top
+    )
+
+
+async def fetch_proxies_async(*args, **kwargs) -> list[dict]:
+    """Await fetch_proxies with the same options while the event loop stays responsive.
+
+    Cancellation stops new checks. In-flight socket operations finish under their
+    configured timeouts. A file replacement already in progress can complete.
+    """
+    import asyncio
+
+    stop = Event()
+    try:
+        return await asyncio.to_thread(_fetch, stop, *args, **kwargs)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
+
+
+def _fetch(
+    stop,
+    c=None,
+    t=None,
+    g=False,
+    a=False,
+    proxies=None,
+    max_proxies=None,
+    *,
+    country=None,
+    sources=None,
+    top=None,
+):
     workers = THREAD_COUNT if c is None else c
     timeout = REQUEST_TIMEOUT if t is None else t
     if type(workers) is not int or not 1 <= workers <= 64:
@@ -106,13 +143,13 @@ def fetch_proxies(
         if isinstance(proxies, str):
             proxies = proxies.splitlines()
         rows = list(islice(candidates(proxies, "input", country), max_proxies))
-    if a:
+    if a and not stop.is_set():
         save_rows(rows, "proxy_list/all_proxies.csv", "csv")
 
     working = sorted(
-        _validate(rows, workers, timeout), key=lambda row: (row["latency_ms"], row["proxy"])
+        _validate(rows, workers, timeout, stop), key=lambda row: (row["latency_ms"], row["proxy"])
     )[:top]
-    if g:
+    if g and not stop.is_set():
         save_rows(working, "proxy_list/working_proxies.csv", "csv")
     return working
 

@@ -44,6 +44,22 @@ class Proxy(StreamRequestHandler):
         )
 
 
+def loopback_servers(stack):
+    # Only the test client trusts this throwaway CA.
+    ca = trustme.CA()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("api.ipify.org").configure_cert(ctx)
+    cert = stack.enter_context(ca.cert_pem.tempfile())
+    proxies = []
+    for _ in range(32):
+        server = stack.enter_context(TCPServer(("127.0.0.1", 0), Proxy))
+        server.context = ctx
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        stack.callback(server.shutdown)
+        proxies.append(dict(ip="127.0.0.1", port=str(server.server_address[1]), https=False))
+    return proxies, cert
+
+
 def main():
     checkout = pathlib.Path(sys.argv[1]).resolve()
     python = str(pathlib.Path(sys.argv[2]).absolute())
@@ -51,18 +67,7 @@ def main():
     if not (checkout / "fastProxy" / "__init__.py").exists():
         raise ValueError("Expected the fastProxy repository root")
     with tempfile.TemporaryDirectory() as workdir, ExitStack() as stack:
-        # Only the child process trusts this throwaway CA.
-        ca = trustme.CA()
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ca.issue_cert("api.ipify.org").configure_cert(ctx)
-        env["SSL_CERT_FILE"] = stack.enter_context(ca.cert_pem.tempfile())
-        proxies = []
-        for _ in range(32):
-            server = stack.enter_context(TCPServer(("127.0.0.1", 0), Proxy))
-            server.context = ctx
-            threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
-            stack.callback(server.shutdown)
-            proxies.append(dict(ip="127.0.0.1", port=str(server.server_address[1]), https=False))
+        proxies, env["SSL_CERT_FILE"] = loopback_servers(stack)
 
         def run(code):
             return json.loads(subprocess.check_output([python, "-c", code], env=env, cwd=workdir))
