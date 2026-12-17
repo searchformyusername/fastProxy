@@ -1,5 +1,9 @@
 # fastProxy
 
+<p align="center">
+  <img src="https://user-images.githubusercontent.com/41824020/80387953-e7147080-88c6-11ea-9c35-4fd083f47ec4.jpg" width="600" alt="World map with a blurred IP address, a padlock and two security cameras">
+</p>
+
 Find HTTP proxies that can reach an HTTPS site. fastProxy checks each candidate against [ipify](https://www.ipify.org/) and prints working proxy URLs, fastest first.
 
 ## Quick start
