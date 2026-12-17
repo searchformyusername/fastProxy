@@ -80,5 +80,6 @@ if __name__ == "__main__":
     from benchmark import loopback_servers
 
     with ExitStack() as stack:
-        items, os.environ["SSL_CERT_FILE"] = loopback_servers(stack)
+        delay = 0 if "--no-delay" in sys.argv else 0.025
+        items, os.environ["SSL_CERT_FILE"] = loopback_servers(stack, delay=delay)
         compare(items)

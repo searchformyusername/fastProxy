@@ -1,5 +1,66 @@
 # Measuring fastProxy
 
+## 2.2 versus 2.1
+
+On December 17, 2026, I compared the 2.2 checkout with [v2.1.0](https://github.com/searchformyusername/fastProxy/releases/tag/v2.1.0) on macOS arm64 with CPython 3.14.11. These are local measurements. Network delay, failure rates and feed availability will vary in production.
+
+| Workload | 2.1.0 | 2.2.0 |
+| --- | ---: | ---: |
+| 20 proxies with 25 ms delay, default workers | 91.00 ms | 33.69 ms |
+| 32 TLS successes, eight workers | 15.71 ms | 10.37 ms |
+| 32 TLS successes with 25 ms delay, eight workers | 122.99 ms | 120.92 ms |
+| Client CPU time for that delayed batch | 28.98 ms | 24.47 ms |
+| Peak Python allocations for that delayed batch | 1,165 KiB | 129 KiB |
+| 32 CONNECT rejections (407), eight workers | 9.62 ms | 4.94 ms |
+| First 20 rows from 32,000 text entries | 0.596 ms | 0.066 ms |
+| All 12,000 text entries | 54.09 ms | 35.97 ms |
+| First 20 rows from a 300-row HTML table | 4.73 ms | 0.67 ms |
+
+**Concurrency matters.** The default 20-candidate run was 2.70× faster. Most of that gain comes from raising the default worker limit from 8 to 20. This can open more connections at once. At the same eight-worker limit, the immediate TLS batch was 1.51× faster and the delayed batch improved by only 1.7%. The delay dominates the second case.
+
+Workers pull the next candidate directly. Each socket operation uses the remaining time budget, eliminating a timer thread and duplicate socket per connected proxy. HTTP parsing still uses `http.client` with a 4 KiB read buffer and a 64 KiB response budget for each CONNECT and echo response. The smaller buffer accounts for much of the allocation reduction on Python 3.14.
+
+[compare.py](compare.py) runs both clients in separate processes against the same local TLS servers. Each case has two warm-ups and nine timed samples per client, alternating which version goes first. Every sample checks the complete expected endpoint list or error counts. The table gives medians. Memory uses a separate `tracemalloc` run and measures incremental peak Python allocations, excluding process RSS, native TLS allocations and server memory. The feed cases parse generated responses in memory and exclude downloads.
+
+### Docker startup
+
+| Fresh command inside an existing Alpine container | 2.1.0 | 2.2.0 |
+| --- | ---: | ---: |
+| `fastproxy --help` | 273.80 ms | 34.81 ms |
+| Read stdin and verify one local TLS proxy | 284.61 ms | 59.32 ms |
+| Uncompressed image size, decimal MB | 77.36 | 81.74 |
+
+The runtime image caches bytecode for the CLI and public APIs at build time. This costs 4.38 MB and reduced the first verified check by 79%. [docker_startup.py](docker_startup.py) runs the image entrypoint in a new process for each sample. It reports the median of nine runs after one warm-up in a read-only container with external networking disabled. Timings exclude building, pulling and starting the container.
+
+### Reproduce the measurements
+
+From the repository root in a virtual environment, run
+
+```sh
+python -m pip install ".[dev]"
+base=$(mktemp -d)
+git archive v2.1.0 | tar -x -C "$base"
+python benchmarks/compare.py "$base" "$PWD"
+docker build -t fastproxy:baseline "$base"
+docker build -t fastproxy:local .
+python benchmarks/docker_startup.py fastproxy:baseline fastproxy:local
+```
+
+### Alternatives tested
+
+At eight workers on 32 loopback TLS endpoints, the synchronous API, async wrapper, native aiohttp 3.14.5 and a new process pool had these median wall times. Each case used five measured batches after one warm-up. This separate experiment runs the servers inside the benchmark process, which changes scheduling compared with `compare.py`.
+
+| Implementation | No added delay | 25 ms response delay |
+| --- | ---: | ---: |
+| Standard library threads | 19.7 ms | 123.7 ms |
+| Async wrapper | 19.1 ms | 123.6 ms |
+| Native aiohttp | 25.1 ms | 128.5 ms |
+| Spawned processes | 95.8 ms | 217.1 ms |
+
+The aiohttp prototype checks the HTTP status and IP on valid responses. It does not implement the full verifier's failure handling. The process timings include pool startup. Neither alternative showed a speed advantage on these workloads. Free-threaded Python 3.14.11 took 113.2 ms for the delayed threaded batch. To repeat, install `aiohttp==3.14.5` in the benchmark environment only, then run `python benchmarks/concurrency.py` with and without `--no-delay`. Pass `--threads-only` to compare the synchronous and async APIs on a free-threaded build.
+
+## Historical results for 2.0
+
 Measured December 17, 2026 on macOS arm64 with CPython 3.14.11. The baseline is the source tree at [55cf238](https://github.com/searchformyusername/fastProxy/commit/55cf238dd20a45219f1aa7303f8095bbfad869d3). Its wheel omitted the source subpackage and failed to import.
 
 | Measurement | Baseline | 2.0 |
