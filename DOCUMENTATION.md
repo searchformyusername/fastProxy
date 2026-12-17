@@ -19,13 +19,15 @@ Run `python3 -m fastProxy` from the clone. Installing with `python3 -m pip insta
 
 The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Version 2.2 raises the default worker limit from 8 to 20. Choose 1–64 with `--workers` or Python’s `c` option. On a shared network or when running several calls at once, use `--workers 8` to keep the previous per-call limit. The timeout covers each proxy’s entire check, including TCP, CONNECT, TLS and the echo response. Use `--checks 1` (default), `2` or `3`. Each check has its own deadline. The whole run can take longer when there are several rounds of checks.
 
-For discovery, the CLI accepts one IPv4 address and port per line, with an optional `http://` prefix. It skips invalid entries, hostnames, credentials, IPv6 and SOCKS. Use a trusted file because explicit input can include local addresses. Public feeds cannot direct checks to local or private addresses. Link-local addresses are always excluded.
+For a trusted list, use one `IPv4:port` or `http://IPv4:port` per line for HTTP. Prefix SOCKS5 entries with `socks5h://` or `socks5://`. Both send the destination hostname through the proxy. The same IP and port can be checked once per protocol. Hostnames, credentials, SOCKS4, IPv6 and malformed rows are skipped in lists. Use a gateway preset for credentials or a hostname.
+
+Explicit input can include loopback or local addresses. Public feeds stay HTTP-only and cannot direct checks to local or private addresses. Link-local addresses are always excluded. A SOCKS5 entry in a list checks general HTTPS reachability. Use the `tor` or `mullvad` preset to verify network membership.
 
 ## Understand the results
 
-fastProxy opens an HTTP CONNECT tunnel to `api.ipify.org:443`, verifies the site's TLS certificate and checks the complete JSON response for a public IP. It rejects redirects, malformed bodies, certificate errors and plaintext-only proxies. CONNECT and echo responses each have a 64 KiB limit including headers and framing. The decoded echo body is limited to 256 bytes. The test covers one destination at one point in time. It cannot establish anonymity, future uptime or reachability of another site.
+fastProxy opens an HTTP or SOCKS5 tunnel to `api.ipify.org:443`, verifies the site's TLS certificate and checks the complete JSON response for a public IP. It rejects redirects, malformed bodies, certificate errors and plaintext-only proxies. CONNECT and echo responses each have a 64 KiB limit including headers and framing. The ipify body is limited to 256 bytes. The Tor and Mullvad checks allow 1 KiB and 4 KiB respectively. The test covers one destination at one point in time. It cannot establish anonymity, future uptime or reachability of another site.
 
-- Text output gives one `http://IPv4:port` URL per line. Use this scheme to connect to the HTTP proxy even for an HTTPS destination.
+- Text output gives one `http://IPv4:port` or `socks5h://IPv4:port` URL per line. JSON and CSV retain the original short `IPv4:port` form for HTTP and include the full `socks5h://` prefix for SOCKS5.
 - JSON includes `proxy`, `ip`, `port`, `type`, `latency_ms`, `code`, `country`, `anonymity` and `source`. The `type` field describes the verified HTTPS capability. Latency is the mean of successful checks, including CONNECT, TLS and the echo request.
 - CSV includes the same data with IP and port combined in `proxy`. Country and anonymity come from the selected feed and can be missing or inaccurate.
 - Files are opt-in. An empty run writes an empty list, a header-only CSV or empty text. A failed file replacement preserves the previous file.
@@ -33,17 +35,58 @@ fastProxy opens an HTTP CONNECT tunnel to `api.ipify.org:443`, verifies the site
 
 ## Configure a gateway
 
-Use this mode when you have provider credentials or an HTTP proxy operated by your team. The providers are independent of the free feeds. The client uses HTTP CONNECT with optional Basic authentication. No account is required for public discovery.
+`python3 -m fastProxy --list-providers` lists the protocols for each preset offline. The first protocol listed is the default. Use `--protocol socks5` to request SOCKS5 for every named provider in that invocation. An unsupported combination is rejected before any connection.
 
-| Preset | Access | Host and port | Username and password |
+| Preset | Access | HTTP endpoint | SOCKS5 endpoint |
 | --- | --- | --- | --- |
-| [Webshare](https://apidocs.webshare.io/proxy-connection) | [Free tier](https://www.webshare.io/) or paid | `WEBSHARE_HOST` and `WEBSHARE_PORT` from one dashboard row | `WEBSHARE_USERNAME` and `WEBSHARE_PASSWORD` from that row |
-| [ProxyField](https://proxyfield.io/docs/) | [Paid](https://proxyfield.io/pricing) | `gate.proxyfield.io:7000` | `PROXYFIELD_USERNAME` and `PROXYFIELD_PASSWORD` |
-| [Oxylabs Residential](https://developers.oxylabs.io/help-center/getting-started/start-using-residential-proxies) | Paid | `pr.oxylabs.io:7777` | `OXYLABS_USERNAME` including `customer-` and `OXYLABS_PASSWORD` |
-| [IPRoyal Residential](https://docs.iproyal.com/proxies/residential/proxy/making-requests) | Paid | `geo.iproyal.com:12321` | `IPROYAL_USERNAME` and `IPROYAL_PASSWORD` including any provider options |
-| Custom | Your own endpoint | `FASTPROXY_HOST` and `FASTPROXY_PORT` | Optionally set both `FASTPROXY_USERNAME` and `FASTPROXY_PASSWORD` |
+| [tor](https://spec.torproject.org/socks-extensions.html) | Free, requires a local Tor client | — | `127.0.0.1:9050` |
+| [mullvad](https://mullvad.net/en/help/socks5-proxy) | Active Mullvad VPN connection | — | `10.64.0.1:1080` |
+| [webshare](https://help.webshare.io/en/articles/8375305-understanding-proxy-connection-types-direct-rotating-and-backbone) | [Free tier](https://www.webshare.io/) or paid | Dashboard | Dashboard |
+| [fixie](https://devcenter.heroku.com/articles/fixie) | [Free and paid Heroku plans](https://elements.heroku.com/addons/fixie) | `FIXIE_URL` | — |
+| [quotaguard](https://support.quotaguard.com/support/solutions/articles/5000013733-python-quick-start-guide-quotaguard-static) | QuotaGuard Static subscription | `QUOTAGUARDSTATIC_URL` | — |
+| [proxyfield](https://proxyfield.io/docs/proxy-server-address/) | [Paid](https://proxyfield.io/pricing) | `gate.proxyfield.io:7000` | Same |
+| [oxylabs](https://oxylabs.io/resources/integrations/proxifier) | Paid residential | `pr.oxylabs.io:7777` | Same |
+| [iproyal](https://docs.iproyal.com/proxies/residential/proxy/making-requests) | Paid residential | `geo.iproyal.com:12321` | `geo.iproyal.com:32325` |
+| [decodo](https://decodo.com/integrations/adspower) | Paid residential | `gate.decodo.com:7000` | Same |
+| [rayobyte](https://docs.rayobyte.com/proxies/products/residential/) | Paid residential | `us-east.gw.rayobyte.com:8000` | `us-east.gw.rayobyte.com:1080` with approval |
+| `custom` | Your own gateway | Your endpoint | Your endpoint |
 
-Use the provider's proxy credentials. Supply a bare hostname or IP and a numeric port. Enter credentials as issued, without URL encoding. Usernames cannot contain a colon. Both fields must be printable Latin-1 text. Avoid putting credentials in shell history, code or logs.
+The table describes the endpoints supported by fastProxy. Availability depends on your account, region and provider policies.
+
+### Tor and Mullvad
+
+Start your own Tor client and wait for it to connect. The `tor` preset uses its local SOCKS port. Set `TOR_SOCKS_PORT` if your client listens on a different port. For Mullvad, connect to Mullvad VPN first. Neither preset reads provider credentials.
+
+```sh
+python3 -m fastProxy --provider tor --timeout 20 --format json
+python3 -m fastProxy --provider mullvad --timeout 10 --format json
+```
+
+Tor must return a public IP and `IsTor: true` from [Tor Check](https://check.torproject.org/api/ip). Mullvad must return a public IP and `mullvad_exit_ip: true` from [its connection check](https://am.i.mullvad.net/json). fastProxy verifies the HTTPS certificate before trusting either response. The check describes one connection. It cannot guarantee anonymity or the path of a later application request.
+
+Use only `--provider tor` when Tor is required. Naming another provider explicitly allows failover to that provider. fastProxy never starts, stops or reconfigures a VPN or Tor client. In Docker, `127.0.0.1` refers to the container's network namespace. Run the Tor check on the same host or in the same network namespace as the client.
+
+### SOCKS5 and remote DNS
+
+SOCKS5 checks send the destination hostname to the gateway using [SOCKS5 CONNECT](https://www.rfc-editor.org/rfc/rfc1928.html). The proxy address itself may require local DNS. The return value of `route.as_requests()` uses `socks5h://` so [Requests resolves the destination through the proxy](https://requests.readthedocs.io/en/latest/user/advanced/#socks). Only applications using that integration need `python3 -m pip install 'requests[socks]'`.
+
+```python
+from fastProxy import Gateway, select_gateway
+
+office = Gateway("127.0.0.1", 1080, protocol="socks5", name="office")
+route = select_gateway(office, checks=2)
+print(route.provider, route.exit_ip)
+```
+
+For an account, use `select_gateway("webshare", protocol="socks5")` or `await select_gateway_async("webshare", protocol="socks5")`. To combine protocols in one priority list, pass separate `Gateway.from_env(..., protocol=...)` objects with distinct provider names. Each probe uses a new connection. Only TCP CONNECT with no authentication or [username and password](https://www.rfc-editor.org/rfc/rfc1929.html) is supported.
+
+### Credentials
+
+For Webshare, ProxyField, Oxylabs, IPRoyal, Decodo and Rayobyte, set the uppercase preset name followed by `_USERNAME` and `_PASSWORD`. For example, set `DECODO_USERNAME` and `DECODO_PASSWORD`. Use the full proxy login including any provider-specific options, such as the `customer-` prefix for Oxylabs. For Webshare, also set `WEBSHARE_HOST` and `WEBSHARE_PORT` from the same dashboard row.
+
+For `custom`, set `FASTPROXY_HOST` and `FASTPROXY_PORT` with optional `FASTPROXY_USERNAME` and `FASTPROXY_PASSWORD`. For Fixie and QuotaGuard, leave the complete authenticated HTTP URL in the variable supplied by the service. Do not pass a credential-bearing URL on the command line.
+
+Supply individual credentials without URL encoding. Usernames cannot contain a colon. HTTP Basic uses printable Latin-1 text. SOCKS5 uses printable UTF-8 text with a limit of 255 bytes per field. Keep credentials out of shell history, code and logs.
 
 To try a free Webshare proxy in Bash, copy the four values from your proxy list when prompted.
 
@@ -74,19 +117,23 @@ route = select_gateway(proxy, checks=2)
 print(route.provider, route.exit_ip)
 ```
 
-For unattended runs, provide the environment variables from the table through your secret manager. Use only the commands for accounts you have configured.
+For unattended runs, provide environment variables through your secret manager. Use only the commands for accounts you have configured.
 
 ```sh
 python3 -m fastProxy --provider proxyfield
 python3 -m fastProxy --provider oxylabs
-python3 -m fastProxy --provider iproyal
+python3 -m fastProxy --provider iproyal --protocol socks5
+python3 -m fastProxy --provider decodo --protocol socks5
+python3 -m fastProxy --provider rayobyte
+python3 -m fastProxy --provider fixie
+python3 -m fastProxy --provider quotaguard
 python3 -m fastProxy --provider custom
 python3 -m fastProxy --provider webshare --provider proxyfield --timeout 5 --format json
 ```
 
 For Docker, pass the same variables by name, for example `docker run --rm -e PROXYFIELD_USERNAME -e PROXYFIELD_PASSWORD fastproxy --provider proxyfield`. Never bake credentials into the image.
 
-**Trust boundary.** HTTP proxy authentication is visible on the connection to the gateway, even when the destination uses HTTPS. Use a trusted network. SOCKS and TLS connections to the proxy itself are unsupported. [Proton VPN's extension](https://protonvpn.com/support/browser-extensions) routes browser traffic. We found no documented standalone HTTP gateway for Python, and [Proton does not offer SOCKS5](https://protonvpn.com/support/socks5). Keep Proton credentials out of fastProxy.
+**Trust boundary.** HTTP Basic and SOCKS5 password authentication expose credentials on the connection to the gateway, even when the destination uses HTTPS. Use a trusted network. TLS connections to the proxy itself are unsupported. [Proton VPN's extension](https://protonvpn.com/support/browser-extensions) routes browser traffic. We found no documented standalone HTTP gateway for Python, and [Proton does not offer SOCKS5](https://protonvpn.com/support/socks5). Keep Proton credentials out of fastProxy.
 
 ## Select a route in Python
 
@@ -130,11 +177,12 @@ if report.error:
 | `sources_unavailable` | Every selected feed failed or returned no usable rows |
 | `no_verified_proxies` | Candidates were checked and none passed |
 | `no_gateway_available` | All configured routes failed. See `NoGatewayAvailable.failures` or the CLI JSON `failures` map |
-| `auth_required` | The gateway returned HTTP 407. Check your proxy login and plan |
+| `auth_required` | The gateway returned HTTP 407, failed SOCKS5 authentication or refused the requested authentication method |
+| `not_tor`, `not_mullvad` | The corresponding HTTPS check did not recognize the exit as part of that network |
 | `connect_rejected` | The gateway rejected CONNECT or returned invalid tunnel headers |
 | `timeout`, `network`, `tls` | Deadline expired, connection failed or TLS verification failed |
-| `invalid_response` | Invalid HTTP response, encoding or feed size |
-| `echo_status`, `invalid_echo` | ipify returned a non-200 status or the response failed framing, JSON or public IP checks |
+| `invalid_response` | Invalid HTTP response, SOCKS5 negotiation, encoding or feed size |
+| `echo_status`, `invalid_echo` | The check service returned a non-200 status or the response failed framing, JSON or public IP checks |
 | `http_NNN`, `invalid_feed`, `empty_feed` | A feed returned HTTP status NNN, could not be parsed or had no usable rows |
 
 On total failure, discovery preserves the list format and reports the reason on standard error. Gateway mode with `--format json` returns an object with `error` and `failures`. Both modes exit with code 1. Invalid configuration exits with code 2.
