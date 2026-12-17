@@ -66,7 +66,7 @@ Import the [standalone module](fastproxy.js) from a pinned GitHub commit via jsD
 
 ```html
 <script type="module">
-  import { fetchProxies } from "https://cdn.jsdelivr.net/gh/searchformyusername/fastProxy@1b9b56f5d50c033d5c6999e672dc62222db4082b/fastproxy.js"
+  import { fetchProxies } from "https://cdn.jsdelivr.net/gh/searchformyusername/fastProxy@f2b9ee7d2638f050851db18042cff2035aecd889/fastproxy.js"
 
   const rows = await fetchProxies("/proxies.json")
   console.table(rows)
