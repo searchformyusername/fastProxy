@@ -20,7 +20,8 @@ def write_rows(rows, stream, fmt):
         writer.writerows(rows)
     else:
         for row in rows:
-            print("http://" + row["proxy"], file=stream)
+            value = row["proxy"]
+            print(value if value.startswith("socks5h://") else "http://" + value, file=stream)
 
 
 def save_rows(rows, path, fmt):

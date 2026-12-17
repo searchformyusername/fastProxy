@@ -4,7 +4,7 @@
   <img src="https://user-images.githubusercontent.com/41824020/80387953-e7147080-88c6-11ea-9c35-4fd083f47ec4.jpg" width="600" alt="World map with a blurred IP address, a padlock and two security cameras">
 </p>
 
-Find working HTTP proxies or choose the first healthy gateway from your providers. One Python API and CLI, with no runtime dependencies.
+Find HTTP proxies, verify SOCKS5 and Tor connections, or choose a healthy gateway from your providers. One Python API and CLI, with no runtime dependencies.
 
 ## Quick start
 
@@ -28,7 +28,17 @@ python3 -m fastProxy --country US --limit 40 --top 5 -o results.csv
 python3 -m fastProxy --input proxies.txt --checks 2 --format json
 ```
 
-`--check-sources` checks all 12 feeds without contacting listed proxies. Use one `IPv4:port` per line in a trusted file. With `--checks 2`, each proxy must pass twice on separate connections.
+`--check-sources` checks all 12 feeds without contacting listed proxies. In a trusted file, use one `IPv4:port` or `socks5h://IPv4:port` per line. With `--checks 2`, each proxy must pass twice on separate connections.
+
+## Tor and SOCKS5
+
+```sh
+python3 -m fastProxy --list-providers
+python3 -m fastProxy --provider tor --timeout 20
+python3 -m fastProxy --provider webshare --protocol socks5
+```
+
+The Tor check needs a running local Tor client. It asks the [Tor Project](https://check.torproject.org/api/ip) to confirm the exit. For SOCKS5, fastProxy sends destination names through the proxy. See [setup and credentials](DOCUMENTATION.md#configure-a-gateway).
 
 ## Python
 
@@ -43,9 +53,9 @@ Install from the clone with `python3 -m pip install .` to use the `fastproxy` co
 
 ## Bring your own gateway
 
-[Webshare](https://www.webshare.io/) has a free tier. [ProxyField](https://proxyfield.io/pricing), Oxylabs and IPRoyal offer paid gateways. You can also use your own HTTP proxy.
+[Webshare](https://www.webshare.io/) and [Fixie](https://elements.heroku.com/addons/fixie) have free tiers. Paid options include [ProxyField](https://proxyfield.io/pricing), Decodo, IPRoyal and Oxylabs. You can also use your own HTTP or SOCKS5 gateway.
 
-[Set up the providers](DOCUMENTATION.md#configure-a-gateway) you want, then list them in priority order. This example uses Requests (`python3 -m pip install requests`).
+[Set up the providers](DOCUMENTATION.md#configure-a-gateway) you want, then list them in priority order. This example uses Requests. Install it with SOCKS support using `python3 -m pip install 'requests[socks]'`.
 
 ```python
 import requests
@@ -57,7 +67,7 @@ response.raise_for_status()
 print(route.provider, response.text)
 ```
 
-fastProxy tries only the named gateways and stops at the first success. It never replays your request. Use a trusted network because HTTP proxy credentials cross the first hop in cleartext. Keep the proxy mapping private.
+fastProxy tries only the named gateways and stops at the first success. It never replays your request. Use a trusted network because HTTP and SOCKS5 proxy credentials cross the first hop in cleartext. Keep the proxy mapping private.
 
 ## Docker
 
@@ -73,7 +83,8 @@ Use https://github.com/searchformyusername/fastProxy from a local clone.
 Run python3 -m fastProxy --limit 20 --top 3 --checks 2 --format json
 Report proxy, source and latency_ms. If empty, run --check-sources and
 summarize failures. For configured gateways use only the named --provider
-options. Never log credentials or send private traffic through public proxies.
+options. If Tor is required, use only --provider tor --timeout 20.
+Never log credentials or send private traffic through public proxies.
 ```
 
 [User guide and error codes](DOCUMENTATION.md) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
