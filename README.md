@@ -47,7 +47,7 @@ docker build -t fastproxy .
 docker run --rm fastproxy --top 3 --format json
 ```
 
-<details>
+<details markdown="1">
 <summary>Optional paid gateway · ProxyField with Python Requests</summary>
 
 If you already use [ProxyField](https://proxyfield.io/integrations/python-requests), you can check its residential gateway directly. This standalone example needs `python3 -m pip install requests` and a [paid account](https://proxyfield.io/pricing). It runs independently of fastProxy and its public feeds.
