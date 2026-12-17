@@ -11,7 +11,9 @@ CMD ["python", "-m", "pytest", "-q", "--cov=fastProxy", "--cov-report=term-missi
 
 FROM base AS runtime
 ENV PYTHONPATH=/app
+# Cache only modules loaded by the CLI and public APIs. Runtime stays read-only.
+RUN PYTHONDONTWRITEBYTECODE= python -P -c 'from fastProxy import cli, fetch_proxies, select_gateway, ProxySourceManager; cli.main(["--help"])' > /dev/null
 RUN mkdir /work && chown 65532:65532 /work
 WORKDIR /work
 USER 65532:65532
-ENTRYPOINT ["python", "-m", "fastProxy"]
+ENTRYPOINT ["python", "-P", "-m", "fastProxy"]

@@ -6,7 +6,7 @@ import ssl
 from dataclasses import dataclass
 from threading import Event
 
-from .fastProxy import REQUEST_TIMEOUT
+from .defaults import REQUEST_TIMEOUT
 from .gateway import Gateway
 from .verification import CheckFailed, validate_options, verify
 

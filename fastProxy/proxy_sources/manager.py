@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from ..candidates import candidates, country_code, normalize
 from ..transport import deadline, read_bounded
-from .feeds import DEFAULT_SOURCES, SOURCES
+from .feeds import DEFAULT_SOURCES, SOURCES, plain_rows
 
 FEED_TIMEOUT = 6
 MAX_BYTES = 2 * 1024 * 1024
@@ -72,7 +72,10 @@ def _fetch(name, context, limit, country):
         try:
             # An empty source is an error. A healthy source with no matches
             # for the requested country is a normal result.
-            data = iter(source.parse(text))
+            if source.parse is str.splitlines and limit is not None:
+                data = plain_rows(text)
+            else:
+                data = iter(source.parse(text))
             first = next((item for item in data if normalize(item, name)), None)
             if first is None:
                 error = "empty_feed"

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import re
+import socket
 from collections.abc import Iterable, Iterator, Mapping
 from ipaddress import IPv4Address
 
-ENDPOINT = re.compile(r"(?:http://)?([0-9.]{7,15}):([0-9]{1,5})", re.IGNORECASE)
+# Accept canonical decimal octets only, even on platforms with permissive inet_pton.
+_OCTET = r"(?:0|[1-9][0-9]{0,2})"
+ENDPOINT = re.compile(rf"(?:http://)?({_OCTET}(?:\.{_OCTET}){{3}}):([0-9]{{1,5}})", re.IGNORECASE)
+_COUNTRY = re.compile("[a-zA-Z]{2}")
 
 
 def country_code(value: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z]{2}", value):
+    if not isinstance(value, str) or not _COUNTRY.fullmatch(value):
         raise ValueError("country must be a two-letter code, e.g. US")
     return value.upper()
 
@@ -22,36 +26,52 @@ def _label(value) -> str:
     return ""
 
 
-def normalize(row, source: str) -> dict | None:
+def normalize(row, source: str, *, requested=None, seen=None) -> dict | None:
     if isinstance(row, str):
-        row = {"proxy": row}
-    if not isinstance(row, Mapping):
+        raw = row
+        row = None
+    elif isinstance(row, Mapping):
+        raw = row["proxy"] if "proxy" in row else f"{row.get('ip')}:{row.get('port')}"
+        if not isinstance(raw, str):
+            return None
+    else:
         return None
-    raw = row.get("proxy", f"{row.get('ip')}:{row.get('port')}")
-    match = ENDPOINT.fullmatch(raw.strip()) if isinstance(raw, str) else None
+
+    match = ENDPOINT.fullmatch(raw.strip())
     if not match:
         return None
-    try:
-        ip = IPv4Address(match[1])
-    except ValueError:
-        return None
+    host = match[1]
     port = int(match[2])
-    if not 1 <= port <= 65535 or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+    if not 1 <= port <= 65535:
+        return None
+    proxy = f"{host}:{port}"
+    if seen is not None and proxy in seen:
+        return None
+
+    code = country = ""
+    if row is not None:
+        country = _label(row.get("country"))
+        code = _label(row.get("code") or country)
+        code = code.upper() if _COUNTRY.fullmatch(code) else ""
+    if requested and requested != code:
+        return None
+
+    try:
+        ip = IPv4Address(socket.inet_pton(socket.AF_INET, host))
+    except OSError:
+        return None
+    if ip.is_multicast or ip.is_unspecified or ip.is_reserved:
         return None
     # Only explicit input can address the user's own LAN or loopback servers.
     if ip.is_link_local or (source != "input" and not ip.is_global):
         return None
-    country = _label(row.get("country"))
-    code = _label(row.get("code") or country)
-    if not re.fullmatch("[A-Za-z]{2}", code):
-        code = ""
     return {
-        "ip": str(ip),
+        "ip": host,
         "port": str(port),
-        "proxy": f"{ip}:{port}",
-        "code": code.upper(),
-        "country": country or code.upper(),
-        "anonymity": _label(row.get("anonymity")) or "unknown",
+        "proxy": proxy,
+        "code": code,
+        "country": country or code,
+        "anonymity": (row is not None and _label(row.get("anonymity"))) or "unknown",
         "source": source,
     }
 
@@ -59,8 +79,7 @@ def normalize(row, source: str) -> dict | None:
 def candidates(rows: Iterable, source: str, country: str | None = None) -> Iterator[dict]:
     seen = set()
     for item in rows:
-        row = normalize(item, source)
-        if not row or (country and row["code"] != country) or row["proxy"] in seen:
-            continue
-        seen.add(row["proxy"])
-        yield row
+        row = normalize(item, source, requested=country, seen=seen)
+        if row:
+            seen.add(row["proxy"])
+            yield row

@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 import ssl
 import sys
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from heapq import nsmallest
 from itertools import islice
-from threading import Event
+from threading import Event, Lock
 
 from .candidates import candidates, country_code
+from .defaults import DEFAULT_LIMIT, REQUEST_TIMEOUT, THREAD_COUNT
 from .output import save_rows, write_rows
-from .proxy_sources import ProxySourceManager
 from .verification import CheckFailed, validate_options, verify
 
-THREAD_COUNT = 8
-REQUEST_TIMEOUT = 4
-DEFAULT_LIMIT = 20
+logger = logging.getLogger(__package__)
+logger.addHandler(logging.NullHandler())
 
 
 @dataclass
@@ -28,8 +29,11 @@ class ProxyReport:
     checked: int
     failures: dict[str, int]
     source_errors: dict[str, str]
-
     error: str | None
+
+
+def _rank(row):
+    return row["latency_ms"], row["proxy"]
 
 
 def _check(row: dict, timeout: float, context: ssl.SSLContext) -> dict:
@@ -51,31 +55,54 @@ def _confirm(row, timeout, context, checks, stop):
     return result
 
 
-def _validate(rows, workers, timeout, stop, checks, failures):
-    """Refill idle slots immediately without scheduling the whole input at once."""
+def _validate(rows, workers, timeout, stop, checks, failures, top):
+    """Each worker takes the next candidate as soon as its previous check finishes."""
     if not rows or stop.is_set():
         return
     context = ssl.create_default_context()
     remaining = iter(rows)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = {
-            pool.submit(_confirm, row, timeout, context, checks, stop)
-            for row in islice(remaining, workers)
-        }
-        while pending:
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-            if stop.is_set():
-                return
-            for row in islice(remaining, len(done)):
-                pending.add(pool.submit(_confirm, row, timeout, context, checks, stop))
-            for future in done:
-                try:
-                    result = future.result()
-                except CheckFailed as exc:
-                    failures[str(exc)] += 1
-                    continue
+    lock = Lock()
+
+    def consume(errors):
+        while not stop.is_set():
+            with lock:
+                row = next(remaining, None)
+            if row is None:
+                break
+            try:
+                result = _confirm(row, timeout, context, checks, stop)
+            except CheckFailed as exc:
+                errors[str(exc)] += 1
+            else:
                 if result is not None:
                     yield result
+
+    count = min(workers, len(rows))
+
+    def worker():
+        errors = Counter()
+        results = consume(errors)
+        # A global top-N result must also be in its worker's top N.
+        if top is not None and top * count < len(rows):
+            return nsmallest(top, results, key=_rank), errors
+        return list(results), errors
+
+    if count == 1:
+        verified, errors = worker()
+        failures.update(errors)
+        yield from verified
+        return
+
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        tasks = [pool.submit(worker) for _ in range(count)]
+        try:
+            for task in tasks:
+                verified, errors = task.result()
+                failures.update(errors)
+                yield from verified
+        except BaseException:
+            stop.set()
+            raise
 
 
 def fetch_proxies(
@@ -152,6 +179,8 @@ def _fetch(
     source_errors = {}
     unavailable = False
     if proxies is None:
+        from .proxy_sources import ProxySourceManager
+
         manager = ProxySourceManager(sources)
         rows = manager.fetch_all(max_proxies or DEFAULT_LIMIT, country=country)
         source_errors = {r.name: r.error for r in manager.results if r.error}
@@ -166,10 +195,10 @@ def _fetch(
         save_rows(rows, "proxy_list/all_proxies.csv", "csv")
 
     failures = Counter()
-    working = sorted(
-        _validate(rows, workers, timeout, stop, checks, failures),
-        key=lambda row: (row["latency_ms"], row["proxy"]),
-    )[:top]
+    verified = _validate(rows, workers, timeout, stop, checks, failures, top)
+    working = sorted(verified, key=_rank)
+    if top is not None:
+        del working[top:]
     if g and not stop.is_set():
         save_rows(working, "proxy_list/working_proxies.csv", "csv")
     error = None

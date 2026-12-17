@@ -533,3 +533,111 @@ def test_async_cancel_stops_followup_gateway_probes(monkeypatch):
 
     asyncio.run(cancel())
     assert attempts == ["one.test"]
+
+
+def test_numeric_connections_skip_name_resolution(monkeypatch):
+    from fastProxy import verification
+
+    with tunnel() as (proxy, cert, _):
+        trust_test_ca(monkeypatch, cert)
+        monkeypatch.setattr(
+            verification.socket, "getaddrinfo", lambda *a, **kw: pytest.fail("resolver called")
+        )
+        assert fetch_proxies(proxies=proxy)[0]["proxy"] == proxy
+
+
+@pytest.mark.parametrize("phase", ["handshake", "headers", "body"])
+def test_deadline_spans_tls_and_streamed_response(monkeypatch, phase):
+    import time
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca = trustme.CA()
+    ca.issue_cert("api.ipify.org").configure_cert(context)
+    started = threading.Event()
+    done = threading.Event()
+
+    class SlowOrigin(StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(2)
+            while self.rfile.readline().strip():
+                pass
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            if phase == "handshake":
+                started.set()
+                done.wait(2)
+                return
+            with context.wrap_socket(self.connection, server_side=True) as tls:
+                with tls.makefile("rb") as stream:
+                    while stream.readline().strip():
+                        pass
+                headers = b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n"
+                body = b'{"ip":"1.1.1.1"}'
+                if phase == "body":
+                    tls.sendall(headers)
+                started.set()
+                for byte in body if phase == "body" else headers + body:
+                    if done.wait(0.08):
+                        return
+                    try:
+                        tls.sendall(bytes([byte]))
+                    except OSError:
+                        return
+
+    with TCPServer(("127.0.0.1", 0), SlowOrigin) as server, ca.cert_pem.tempfile() as pem:
+        trust_test_ca(monkeypatch, pem)
+        server.timeout = 3
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        try:
+            start = time.monotonic()
+            report = fetch_report(proxies=f"127.0.0.1:{server.server_address[1]}", t=0.35)
+            assert time.monotonic() - start < 1.1
+            assert started.is_set() and report.failures == {"timeout": 1}
+        finally:
+            done.set()
+            thread.join(4)
+            assert not thread.is_alive()
+
+
+def test_connect_response_has_a_total_size_limit():
+    class LargeHeaders(StreamRequestHandler):
+        def handle(self):
+            while self.rfile.readline().strip():
+                pass
+            large_header = b"X-Info: " + b"a" * 1024 + b"\r\n"
+            self.wfile.write(b"HTTP/1.1 407 Denied\r\n" + large_header * 70 + b"\r\n")
+
+    with TCPServer(("127.0.0.1", 0), LargeHeaders) as server:
+        server.timeout = 3
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        report = fetch_report(proxies=f"127.0.0.1:{server.server_address[1]}")
+        thread.join(4)
+        assert report.failures == {"invalid_response": 1}
+
+
+def test_top_keeps_global_rank_and_counts_failures(monkeypatch):
+    from fastProxy.verification import CheckFailed
+
+    def check(row, timeout, context):
+        port = int(row["port"])
+        if port % 3 == 0:
+            raise CheckFailed("network")
+        return {**row, "latency_ms": port % 5}
+
+    monkeypatch.setattr(core, "_check", check)
+    addresses = [f"127.0.0.1:{i}" for i in range(250, 0, -1)]
+    full = fetch_report(proxies=addresses, c=1)
+    limited = fetch_report(proxies=addresses, top=7, c=4)
+    assert limited.rows == full.rows[:7]
+    assert full.checked == limited.checked == 250
+    assert full.failures == limited.failures == {"network": 83}
+
+
+def test_worker_error_stops_followup_checks(monkeypatch):
+    def broken(*args):
+        raise RuntimeError("unexpected worker failure")
+
+    monkeypatch.setattr(core, "_check", broken)
+    with pytest.raises(RuntimeError, match="unexpected worker failure"):
+        fetch_report(proxies=["127.0.0.1:81", "127.0.0.1:82"], c=2)

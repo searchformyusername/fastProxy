@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Callable
+
+from ..defaults import DEFAULT_SOURCES as DEFAULT_SOURCES
+
+
+def plain_rows(text: str):
+    # Same boundaries as str.splitlines, skipping blank lines. A capped
+    # sample should not allocate a list of every line in a large feed.
+    for match in re.finditer(r"[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+", text):
+        yield match[0]
 
 
 class _Table(HTMLParser):
@@ -34,24 +44,37 @@ class _Table(HTMLParser):
             self.cell = None
         elif tag == "tr" and self.cells:
             self.rows.append(self.cells)
+            self.cells = []
+
+    def parse_rows(self, text):
+        # Stop when the consumer has enough complete rows. Doubling the
+        # chunks bounds rescans if a long tag spans several feed() calls.
+        offset = 0
+        size = 4096
+        while offset < len(text):
+            self.feed(text[offset : offset + size])
+            yield from self.rows
+            self.rows.clear()
+            offset += size
+            size *= 2
+        self.close()
+        yield from self.rows
 
 
 def free_proxy_list(text: str):
     table = _Table()
     try:
-        table.feed(text)
-        table.close()
+        for cells in table.parse_rows(text):
+            if len(cells) >= 7 and cells[1].lower() in ("http", "https"):
+                endpoint = cells[0]
+            elif len(cells) == 8 and cells[1].isdigit():  # Original split IP and port
+                endpoint = f"{cells[0]}:{cells[1]}"
+            else:
+                continue
+            yield dict(proxy=endpoint, code=cells[2], country=cells[3], anonymity=cells[4])
     except (AssertionError, NotImplementedError) as exc:
         # Older HTMLParser versions fail on malformed marked sections.
         raise ValueError("invalid HTML") from exc
-    for cells in table.rows:
-        if len(cells) >= 7 and cells[1].lower() in ("http", "https"):
-            endpoint = cells[0]
-        elif len(cells) == 8 and cells[1].isdigit():  # Original split IP and port
-            endpoint = f"{cells[0]}:{cells[1]}"
-        else:
-            continue
-        yield dict(proxy=endpoint, code=cells[2], country=cells[3], anonymity=cells[4])
 
 
 def _objects(text, key=None):
@@ -144,4 +167,3 @@ SOURCES = {
     "openproxylist": Source("https://api.openproxylist.xyz/http.txt"),
     "roosterkid": Source(RAW + "roosterkid/openproxylist/main/HTTPS_RAW.txt"),
 }
-DEFAULT_SOURCES = ("monosans", "proxyscrape", "geonode", "free-proxy-list", "dahono")

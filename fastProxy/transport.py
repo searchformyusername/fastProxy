@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import socket
-import ssl
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from http.client import HTTPException, HTTPResponse
 from threading import Timer
 from time import perf_counter
@@ -12,34 +11,30 @@ from time import perf_counter
 
 @contextmanager
 def deadline(sock, end):
-    """Interrupt a slow stream at an absolute perf_counter deadline."""
-    # wrap_socket takes ownership of a raw socket, so hold a duplicate. A feed's
-    # socket is already wrapped and SSLSocket doesn't support dup().
-    guard_context = nullcontext(sock) if isinstance(sock, ssl.SSLSocket) else sock.dup()
-    with guard_context as guard:
+    """Bound a feed download on the already connected HTTPS socket."""
 
-        def interrupt():
-            with suppress(OSError):
-                # Leave TLS state to the reader thread while interrupting the TCP stream.
-                socket.socket.shutdown(guard, socket.SHUT_RDWR)
+    def interrupt():
+        with suppress(OSError):
+            # Interrupt TCP without changing the SSL object's state on another thread.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
-        remaining = end - perf_counter()
-        if remaining <= 0:
-            raise TimeoutError
-        timer = Timer(remaining, interrupt)
-        timer.start()
-        try:
-            yield
-        except (OSError, HTTPException, ValueError):
-            # A shutdown can look like EOF, a reset, or an incomplete body.
-            if perf_counter() < end:
-                raise
-            raise TimeoutError from None
-        finally:
-            timer.cancel()
-            timer.join()
-        if perf_counter() >= end:
-            raise TimeoutError
+    remaining = end - perf_counter()
+    if remaining <= 0:
+        raise TimeoutError
+    timer = Timer(remaining, interrupt)
+    timer.start()
+    try:
+        yield
+    except (OSError, HTTPException, ValueError):
+        # A shutdown can look like EOF, a reset, or an incomplete body.
+        if perf_counter() < end:
+            raise
+        raise TimeoutError from None
+    finally:
+        timer.cancel()
+        timer.join()
+    if perf_counter() >= end:
+        raise TimeoutError
 
 
 def read_bounded(response: HTTPResponse, limit: int) -> bytes:
