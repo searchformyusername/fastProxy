@@ -50,6 +50,18 @@ test('distinguishes empty, malformed and throttled reports without retrying', as
   )
   assert.equal(req.mock.callCount(), 3)
 })
+test('cancels an unread error stream without masking the HTTP failure', async (t) => {
+  let cancelled = 0
+  const body = new ReadableStream({
+    cancel() {
+      cancelled++
+      throw new Error('stream disconnected')
+    },
+  })
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status: 403 }))
+  await assert.rejects(fetchProxies(), { status: 403, retryAt: null })
+  assert.equal(cancelled, 1)
+})
 test('distinguishes permissions from throttling and honors both reset formats', () => {
   const now = 1700000000000
   const time = (status, headers = {}) => retryAt(new Response(null, { status, headers }), now)
@@ -57,6 +69,10 @@ test('distinguishes permissions from throttling and honors both reset formats', 
   assert.equal(time(200, { 'x-ratelimit-remaining': '0' }), null)
   assert.equal(time(429), now + 60000)
   assert.equal(time(429, { 'Retry-After': 'bad' }), now + 60000)
+  assert.equal(time(429, { 'Retry-After': '-1' }), now + 60000)
+  assert.equal(time(429, { 'Retry-After': new Date(now - 1000).toUTCString() }), now)
+  assert.equal(time(429, { 'Retry-After': '0' }), now)
+  assert.equal(time(429, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1699999999' }), now)
   assert.equal(time(429, { 'Retry-After': new Date(now + 30000).toUTCString() }), now + 30000)
   assert.equal(
     time(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000040', 'Retry-After': '12' }),

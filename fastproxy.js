@@ -15,13 +15,17 @@ export function retryAt(response, now = Date.now()) {
 
   const delays = []
   if (retry) {
-    const time = /^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry)
-    if (Number.isSafeInteger(time) && time >= now && time <= 8.64e15) delays.push(time)
+    // HTTP dates have second precision and may already have elapsed in transit.
+    // Require a weekday so Date.parse cannot interpret a negative delay as a date.
+    let time
+    if (/^\d+$/.test(retry)) time = now + Number(retry) * 1000
+    else if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[, ]/i.test(retry)) time = Date.parse(retry)
+    if (Number.isSafeInteger(time) && time <= 8.64e15) delays.push(Math.max(now, time))
   }
   const reset = headers.get('x-ratelimit-reset')
   if (exhausted && reset && /^\d+$/.test(reset)) {
     const time = Number(reset) * 1000
-    if (Number.isSafeInteger(time) && time > now && time <= 8.64e15) delays.push(time)
+    if (Number.isSafeInteger(time) && time > 0 && time <= 8.64e15) delays.push(Math.max(now, time))
   }
   return delays.length ? Math.max(...delays) : now + 60000
 }
@@ -36,6 +40,7 @@ export async function fetchProxies(url = '/proxies.json', { signal } = {}) {
     signal,
   })
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
     throw Object.assign(new Error('Proxy report returned HTTP ' + response.status), {
       status: response.status,
       retryAt: retryAt(response),
