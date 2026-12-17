@@ -1,24 +1,11 @@
-from .fastProxy import (
-    fetch_proxies,
-    alter_globals,
-    THREAD_COUNT,
-    REQUEST_TIMEOUT,
-    GENERATE_CSV,
-    ALL_PROXIES,
-    printer
-)
-from .logger import logger
-from .proxy_sources.manager import ProxySourceManager
+"""Discover and verify HTTP proxies with HTTPS CONNECT support."""
 
-__version__ = '1.0.0'
-__all__ = [
-    'fetch_proxies',
-    'printer',
-    'logger',
-    'ProxySourceManager',
-    'alter_globals',
-    'THREAD_COUNT',
-    'REQUEST_TIMEOUT',
-    'GENERATE_CSV',
-    'ALL_PROXIES'
-]
+import logging
+
+from .fastProxy import fetch_proxies, fetch_proxies_async, printer
+from .proxy_sources import ProxySourceManager
+
+__version__ = "2.0.0"
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
+__all__ = ["ProxySourceManager", "fetch_proxies", "fetch_proxies_async", "logger", "printer"]

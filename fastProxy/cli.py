@@ -1,0 +1,171 @@
+"""Command line interface. Keep machine-readable output separate from diagnostics."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
+
+from . import __version__
+from .fastProxy import DEFAULT_LIMIT, REQUEST_TIMEOUT, THREAD_COUNT, fetch_proxies
+from .output import save_rows, write_rows
+from .proxy_sources import DEFAULT_SOURCES, SOURCES, ProxySourceManager
+
+
+def _parser():
+    parser = argparse.ArgumentParser(
+        prog="fastproxy",
+        description="Print HTTP proxy URLs that passed an HTTPS check, fastest first.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--source",
+        action="append",
+        choices=["all", *SOURCES],
+        metavar="NAME",
+        help="repeat to combine feeds, or use all (default: " + ", ".join(DEFAULT_SOURCES) + ")",
+    )
+    group.add_argument(
+        "--input",
+        "-i",
+        metavar="FILE",
+        help="read trusted IP:port lines instead of feeds (- for stdin)",
+    )
+    parser.add_argument(
+        "--check-sources",
+        action="store_true",
+        help="report feed health only, without contacting proxies (default: all feeds)",
+    )
+    parser.add_argument(
+        "--country", metavar="CC", help="filter by reported two-letter country code"
+    )
+    parser.add_argument(
+        "-n",
+        "--limit",
+        "--max_proxies",
+        "--max-proxies",
+        type=int,
+        help=f"maximum candidates to check (default: {DEFAULT_LIMIT})",
+    )
+    parser.add_argument("--top", type=int, metavar="N", help="return the fastest N successes")
+    parser.add_argument(
+        "-c",
+        "--workers",
+        "--c",
+        type=int,
+        help=f"simultaneous checks, 1–64 (default: {THREAD_COUNT})",
+    )
+    parser.add_argument(
+        "-t",
+        "--timeout",
+        "--t",
+        type=float,
+        help=f"deadline per check in seconds (default: {REQUEST_TIMEOUT})",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help="save instead of printing (format inferred from .json or .csv)",
+    )
+    parser.add_argument("--format", choices=["text", "json", "csv"], help="override output format")
+    parser.add_argument(
+        "-g", "--g", action="store_true", help="also save proxy_list/working_proxies.csv"
+    )
+    parser.add_argument(
+        "-a", "--a", action="store_true", help="also save proxy_list/all_proxies.csv (unverified)"
+    )
+    return parser
+
+
+def _report(sources):
+    manager = ProxySourceManager(sources or "all")
+    rows = manager.fetch_all(None)
+    counts = Counter(row["proxy"] for result in manager.results for row in result.rows)
+    print(f"{'Source':18} {'Rows':>7} {'Exclusive':>10} {'Time':>10}")
+    for result in manager.results:
+        exclusive = sum(counts[row["proxy"]] == 1 for row in result.rows)
+        print(
+            f"{result.name:18} {len(result.rows):7} {exclusive:10} {result.elapsed_ms:8}ms  {result.error}".rstrip()
+        )
+    print(f"{len(rows)} distinct candidates. No proxies tested.")
+    return int(any(result.error for result in manager.results))
+
+
+def main(argv=None):
+    parser = _parser()
+    args = parser.parse_args(argv)
+    sources = args.source
+    if sources and "all" in sources:
+        if len(sources) != 1:
+            parser.error("--source all cannot be combined with individual feeds")
+        sources = "all"
+    if args.check_sources:
+        if (
+            args.input
+            or args.country
+            or args.output
+            or args.format
+            or args.g
+            or args.a
+            or args.top is not None
+            or args.limit is not None
+            or args.workers is not None
+            or args.timeout is not None
+        ):
+            parser.error("--check-sources only supports --source")
+        return _report(sources)
+    if args.input and args.country:
+        parser.error("input lines have no country information")
+    try:
+        if args.input and args.input != "-" and args.output:
+            if Path(args.input).resolve() == args.output.resolve():
+                parser.error("input and output must be different files")
+        with ExitStack() as stack:
+            lines = None
+            if args.input is not None:
+                lines = (
+                    sys.stdin
+                    if args.input == "-"
+                    else stack.enter_context(open(args.input, encoding="utf-8-sig"))
+                )
+            rows = fetch_proxies(
+                c=args.workers,
+                t=args.timeout,
+                g=args.g,
+                a=args.a,
+                max_proxies=args.limit if args.limit is not None else DEFAULT_LIMIT,
+                proxies=lines,
+                sources=sources,
+                country=args.country,
+                top=args.top,
+            )
+        suffix = args.output.suffix.lower() if args.output else ""
+        fmt = args.format or {".csv": "csv", ".json": "json"}.get(suffix, "text")
+        if args.output:
+            save_rows(rows, args.output, fmt)
+        else:
+            write_rows(rows, sys.stdout, fmt)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if not rows:
+        print(
+            "No verified proxies. Check your input or run fastproxy --check-sources.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def entrypoint():
+    logging.basicConfig(format="%(levelname)s: %(message)s")
+    try:
+        return main()
+    except KeyboardInterrupt:
+        return 130

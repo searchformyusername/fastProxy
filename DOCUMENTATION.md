@@ -1,293 +1,109 @@
-# FastProxy Documentation
+# Using fastProxy
 
-## Table of Contents
-1. [Project Overview](#project-overview)
-2. [Architecture](#architecture)
-3. [Installation](#installation)
-4. [Project Structure](#project-structure)
-5. [Code Documentation](#code-documentation)
-6. [Testing](#testing)
-7. [Usage Examples](#usage-examples)
-8. [Configuration](#configuration)
-9. [Flow Diagrams](#flow-diagrams)
-10. [Troubleshooting](#troubleshooting)
+## Pick what to check
 
-## Project Overview
+Run `python3 -m fastProxy` from the clone. Installing with `python3 -m pip install .` adds the equivalent `fastproxy` command. No API key or third-party package is required.
 
-FastProxy is a Python package designed to fetch and validate working web proxies from multiple sources. It uses multithreading for efficient proxy validation and provides both CLI and Python API interfaces.
+| Goal | Options |
+| --- | --- |
+| Get one quick result | `--limit 8 --top 1` |
+| Check 40 candidates and return up to five | `--limit 40 --top 5` |
+| Pick feeds by name | `--source geonode --source proxyscrape` |
+| Include every available feed | `--source all` |
+| Select by reported country code | `--country DE` |
+| Read your own list or standard input | `--input list.txt` or `--input -` |
+| Set parallel checks and per-proxy deadline | `--workers 8 --timeout 4` |
+| Send JSON to a pipeline | `--format json` |
+| Replace a file with this run's results | `-o results.csv`, `-o results.json` or `-o results.txt` |
 
-### Key Features
-- Multi-source proxy fetching (free-proxy-list.net and geonode.com)
-- Concurrent proxy validation
-- CSV export functionality
-- Comprehensive logging system
-- Both CLI and Python API interfaces
-- Configurable timeout and thread settings
+The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Allow up to 64 workers. The timeout covers each proxy’s entire check, including TCP, CONNECT, TLS and the echo response. The whole run can take longer when there are several rounds of checks.
 
-## Architecture
+The CLI accepts one IPv4 address and port per line, with an optional `http://` prefix. It skips invalid entries, hostnames, credentials, IPv6 and SOCKS. Use a trusted file because explicit input can include local addresses. Public feeds cannot direct checks to local or private addresses. Link-local addresses are always excluded.
 
-The project follows a modular architecture with the following key components:
+## Understand the results
 
-```
-fastProxy/
-├── fastProxy/                 # Main package directory
-│   ├── __init__.py           # Package initialization and version
-│   ├── fastProxy.py          # Core proxy validation logic
-│   ├── logger.py             # Logging configuration
-│   └── proxy_sources/        # Proxy source implementations
-│       ├── __init__.py       # Source interface definitions
-│       ├── manager.py        # Proxy source management
-│       ├── free_proxy_list.py# Free-proxy-list.net implementation
-│       └── geonode.py        # Geonode.com API implementation
-├── tests/                    # Test directory
-│   └── unit/                # Unit tests
-├── cli.py                   # CLI interface
-└── getProxyNow.py          # Python API example script
+fastProxy opens an HTTP CONNECT tunnel to `api.ipify.org:443`, verifies the site's TLS certificate and checks the JSON response for a valid IP. It rejects redirects, malformed bodies, certificate errors and plaintext-only proxies. The test covers one destination at one point in time. It cannot establish anonymity, future uptime or reachability of another site.
+
+- Text output gives one `http://IPv4:port` URL per line. Use this scheme to connect to the HTTP proxy even for an HTTPS destination.
+- JSON includes `proxy`, `ip`, `port`, `type`, `latency_ms`, `code`, `country`, `anonymity` and `source`. The `type` field describes the verified HTTPS capability. Latency includes CONNECT, TLS and the echo request.
+- CSV includes the same data with IP and port combined in `proxy`. Country and anonymity come from the selected feed and can be missing or inaccurate.
+- Files are opt-in. An empty run writes an empty list, a header-only CSV or empty text. A failed file replacement preserves the previous file.
+- Exit codes are `0` for results, `1` for no successes, `2` for invalid arguments or file errors and `130` for interruption. Diagnostics go to standard error.
+
+## Diagnose feed problems
+
+```sh
+python3 -m fastProxy --check-sources
+python3 -m fastProxy --check-sources --source geonode
 ```
 
-### Component Interactions
-1. **Proxy Sources**: Each source (free-proxy-list.net, geonode.com) implements a common interface for fetching proxies
-2. **Source Manager**: Coordinates proxy fetching from multiple sources
-3. **Validator**: Validates proxies using multithreading
-4. **Logger**: Provides detailed logging for debugging and monitoring
-5. **Output Manager**: Handles CSV generation and console output
+These commands download feeds without contacting listed proxies. **Rows** counts valid distinct entries per feed. **Exclusive** counts entries found only in that feed among the selected feeds. Times include downloading and parsing. A failed or empty feed makes this diagnostic exit with code 1. Normal checks continue with the remaining feeds.
 
-## Installation
+| Selection | With country codes | Addresses only |
+| --- | --- | --- |
+| Default | `geonode`, `proxyscrape`, `free-proxy-list` | `monosans`, `dahono` |
+| Additional feeds | `proxifly`, `spys` | `iplocate`, `speedx`, `proxyspace`, `openproxylist`, `roosterkid` |
 
-### From PyPI
-```bash
-pip install fastProxy==1.0.0
-```
+Country filtering skips address-only feeds. Each feed request has a six-second socket timeout and a 2 MiB body limit. See the [registry and parsers](fastProxy/proxy_sources/feeds.py) for the exact HTTPS URLs.
 
-### From Source
-```bash
-git clone https://github.com/1UC1F3R616/fastProxy.git
-cd fastProxy
-pip install -r requirements.txt
-```
+If feeds are healthy but checks fail, check whether your network permits outbound connections to proxy ports and whether the echo service is reachable. An empty list is a normal outcome. Never turn off TLS verification to obtain results.
 
-### Dependencies
-- Python 3.8+
-- requests
-- beautifulsoup4
-- fire
-- pytest (for testing)
-- pytest-cov (for coverage)
-- requests-mock (for testing)
+## Python API and migration from 1.x
 
-## Project Structure
-
-### Core Components
-
-#### 1. Proxy Sources (`fastProxy/proxy_sources/`)
-- **manager.py**: Manages multiple proxy sources
-  - `ProxySourceManager`: Coordinates proxy fetching
-  - `fetch_all()`: Fetches proxies from all sources
-
-- **free_proxy_list.py**: Free-proxy-list.net implementation
-  - `FreeProxyListSource`: Scrapes and parses proxy data
-  - `fetch()`: Retrieves proxies using BeautifulSoup
-
-- **geonode.py**: Geonode.com API implementation
-  - `GeoNodeSource`: Fetches proxies from API
-  - `fetch()`: Retrieves and formats proxy data
-
-#### 2. Core Logic (`fastProxy/fastProxy.py`)
-- `alive_ip`: Thread class for proxy validation
-- `check_proxy()`: Validates individual proxies
-- `fetch_proxies()`: Main entry point for proxy fetching
-- `generate_csv()`: Exports results to CSV
-
-#### 3. Logger (`fastProxy/logger.py`)
-- Configurable logging levels
-- File and console output
-- Rotation handling
-- Detailed error tracking
-
-### Testing Structure
-
-#### Unit Tests (`tests/unit/`)
-- **test_fastproxy.py**: Core functionality tests
-- **test_logger.py**: Logging system tests
-- **proxy_sources/**: Source-specific tests
-  - `test_manager.py`: Source manager tests
-  - `test_free_proxy_list.py`: Free-proxy-list source tests
-  - `test_geonode.py`: Geonode API source tests
-
-## Code Documentation
-
-### Core Classes and Methods
-
-#### ProxySourceManager
 ```python
-class ProxySourceManager:
-    """Manages multiple proxy sources and aggregates results"""
+from fastProxy import ProxySourceManager, fetch_proxies
 
-    def fetch_all(self, max_proxies=None):
-        """
-        Fetches proxies from all registered sources
-        Args:
-            max_proxies (int, optional): Maximum proxies to fetch
-        Returns:
-            list: Combined proxy list from all sources
-        """
+# Fetch unverified candidates without connecting to them.
+candidates = ProxySourceManager(["geonode", "proxyscrape"]).fetch_all(20, country="US")
+
+# Validate just those candidates. A list of IP:port strings also works.
+results = fetch_proxies(proxies=candidates, c=8, t=4, top=3)
 ```
 
-#### alive_ip (Thread Class)
+`fetch_proxies` accepts the CLI options as `max_proxies`, `top`, `country`, `sources`, `c` and `t`. With `proxies=`, it checks the entire supplied iterable unless you set `max_proxies`. The source label becomes `input`. Invalid settings raise `ValueError`. File errors propagate to the caller.
+
+- Replace `alter_globals` with keyword arguments on each call. Imports no longer create logs or start network operations.
+- `python cli.py` and `--c`, `--t`, `--g`, `--a` and `--max_proxies` still work. The old standalone scripts have been retired.
+- `g=True` saves verified results to `proxy_list/working_proxies.csv`. `a=True` independently saves selected, unverified candidates to `proxy_list/all_proxies.csv`. Both default to false. Update readers for the new CSV columns.
+- The old HTTP fallback is gone. Successful results must pass the HTTPS check.
+
+## Async applications
+
 ```python
-class alive_ip(Thread):
-    """
-    Thread class for proxy validation
+import asyncio
 
-    Attributes:
-        proxy_data (dict): Proxy information
-        timeout (int): Request timeout
-    """
+from fastProxy import fetch_proxies_async
+
+
+async def main():
+    rows = await fetch_proxies_async(country="DE", max_proxies=20, top=3)
+    print(rows)
+
+
+asyncio.run(main())
 ```
 
-### Key Functions
+Inside a running event loop, call `await fetch_proxies_async(...)` directly. It uses [asyncio.to_thread](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) to run the same bounded checker off the event loop. Each call has its own worker limit, so prefer one call for a list of addresses. Cancellation stops dispatching new checks. In-flight network operations can finish under their configured timeouts and writes already started can complete.
 
-#### fetch_proxies
-```python
-def fetch_proxies(c=None, t=None, g=None, a=None):
-    """
-    Main function to fetch and validate proxies
+## Development
 
-    Args:
-        c (int): Thread count
-        t (int): Timeout in seconds
-        g (bool): Generate CSV
-        a (bool): Include all proxies
+In a virtual environment, run
 
-    Returns:
-        list: Valid proxies
-    """
+```sh
+python -m pip install -U ".[dev]"
+python -m pytest -q --cov=fastProxy --cov-report=term-missing
+ruff check .
+ruff format --check .
+python -m build
 ```
 
+The suite uses local TLS servers and feed fixtures. Network access outside loopback is disabled. To test on Alpine Linux, run
 
-## Testing
-
-### Test Coverage
-Current test coverage: 86%
-- fastProxy/fastProxy.py: 88%
-- fastProxy/logger.py: 97%
-- fastProxy/proxy_sources/__init__.py: 95%
-- fastProxy/proxy_sources/free_proxy_list.py: 86%
-- fastProxy/proxy_sources/geonode.py: 71%
-- fastProxy/proxy_sources/manager.py: 100%
-
-### Running Tests
-```bash
-# Run all tests
-python -m pytest tests/unit/ -v
-
-# Run with coverage
-python -m pytest tests/unit/ -v --cov=fastProxy --cov-report=term-missing
+```sh
+docker build --target test -t fastproxy:test .
+docker run --rm --network none fastproxy:test
 ```
 
-### Test Categories
-1. **Core Functionality Tests**
-   - Proxy validation
-   - Thread management
-   - CSV generation
+The runtime container runs as a non-root user. Redirect output on the host to persist results, for example `docker run --rm fastproxy --format json > results.json`. Use `docker run --rm -i fastproxy --input - < proxies.txt` to pass a trusted list.
 
-2. **Source Tests**
-   - API responses
-   - Error handling
-   - Data parsing
-
-3. **Integration Tests**
-   - Multi-source fetching
-   - End-to-end validation
-
-## Usage Examples
-
-### CLI Usage
-```bash
-# Basic usage
-python cli.py
-
-# With options
-python cli.py --c=10 --t=5 --g --a
-```
-
-### Python API Usage
-```python
-from fastProxy import fetch_proxies
-
-# Basic usage
-proxies = fetch_proxies()
-
-# With options
-proxies = fetch_proxies(c=10, t=5, g=True, a=True)
-```
-
-### Configuration Options
-- `c`: Thread count (default: 256)
-- `t`: Request timeout in seconds (default: 2)
-- `g`: Generate CSV output (default: False)
-- `a`: Include all proxies (default: False)
-
-## Flow Diagrams
-
-### Proxy Fetching and Validation Flow
-```
-[Start] -> [Initialize Sources]
-           -> [Fetch from Sources (Parallel)]
-              -> [Free-proxy-list.net] -> [Parse HTML] -> [Extract Proxies]
-              -> [Geonode API] -> [Parse JSON] -> [Extract Proxies]
-           -> [Combine Results]
-           -> [Initialize Thread Pool]
-              -> [Validate Proxies (Parallel)]
-                 -> [HTTP Check] -> [HTTPS Check]
-           -> [Collect Results]
-           -> [Generate CSV (if enabled)]
-[End]
-```
-
-### Logging Flow
-```
-[Log Event] -> [Format Message]
-            -> [Check Log Level]
-               -> [Console Output]
-               -> [File Output]
-                  -> [Rotation Check]
-```
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Timeout Errors**
-   - Increase timeout value with `--t` option
-   - Reduce thread count with `--c` option
-
-2. **No Proxies Found**
-   - Check internet connection
-   - Verify source websites are accessible
-   - Review logs in `logs/fastproxy.log`
-
-3. **CSV Generation Issues**
-   - Ensure write permissions in `proxy_list` directory
-   - Check disk space
-
-4. **High Memory Usage**
-   - Reduce thread count
-   - Set maximum proxy limit
-
-### Debug Mode
-Enable detailed logging:
-```python
-import logging
-logging.getLogger('fastProxy').setLevel(logging.DEBUG)
-```
-
-### Log Analysis
-Log files location: `logs/fastproxy.log`
-Format: `[TIMESTAMP] [LEVEL] [MODULE] Message`
-
-Example:
-```
-[2024-11-17 11:04:10] [INFO] [manager] Found 300 proxies from free-proxy-list.net
-[2024-11-17 11:04:10] [INFO] [manager] Found 74 proxies from geonode.com
-```
+When adding a feed, add a parser sample to [the feed tests](tests/test_feeds.py), check the feed with `--check-sources` and compare its overlap. Keep live checks separate from CI. See [the benchmark](benchmarks/README.md) for performance comparisons.
