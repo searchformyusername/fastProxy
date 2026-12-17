@@ -64,8 +64,11 @@ from getpass import getpass
 from fastProxy import Gateway, select_gateway
 
 proxy = Gateway(
-    "gate.proxyfield.io", 7000, name="proxyfield",
-    username=input("Proxy login: "), password=getpass("Proxy password: "),
+    "gate.proxyfield.io",
+    7000,
+    name="proxyfield",
+    username=input("Proxy login: "),
+    password=getpass("Proxy password: "),
 )
 route = select_gateway(proxy, checks=2)
 print(route.provider, route.exit_ip)
