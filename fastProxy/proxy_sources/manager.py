@@ -14,6 +14,7 @@ from time import perf_counter
 from urllib.parse import urlsplit
 
 from ..candidates import candidates, country_code, normalize
+from ..defaults import PROXIFLY_SOCKS
 from ..transport import deadline, read_bounded
 from .feeds import DEFAULT_SOURCES, SOURCES, plain_rows
 
@@ -92,7 +93,8 @@ class ProxySourceManager:
         if sources is None:
             sources = DEFAULT_SOURCES
         elif sources == "all":
-            sources = SOURCES
+            # Preserve the HTTP-only output expected by existing callers.
+            sources = [name for name in SOURCES if name != PROXIFLY_SOCKS]
         elif isinstance(sources, str):
             sources = [sources]
         self.sources = tuple(dict.fromkeys(sources))

@@ -16,7 +16,7 @@ fastproxy --check-sources
 fastproxy --top 3 --format json
 ```
 
-The first command after installation checks 12 free feeds without contacting listed proxies. The second tests up to 20 candidates and prints up to three successes, fastest first. Use only authorized proxies. Keep credentials, cookies and private traffic off public proxies.
+The first command after installation checks 13 free feeds without contacting listed proxies. The second tests up to 20 candidates and prints up to three successes, fastest first. Select `--source proxifly-socks5` explicitly to use the public SOCKS5 feed. The default and `--source all` searches stay HTTP-only. Use only authorized proxies. Keep credentials, cookies and private traffic off public proxies.
 
 ## Check your own list
 

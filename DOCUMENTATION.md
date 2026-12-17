@@ -10,7 +10,8 @@ Run `python3 -m fastProxy` from the clone. Installing with `python3 -m pip insta
 | Check 40 candidates and return up to five | `--limit 40 --top 5` |
 | Require two successful connections | `--checks 2` |
 | Pick feeds by name | `--source geonode --source proxyscrape` |
-| Include every available feed | `--source all` |
+| Include all 12 HTTP feeds | `--source all` |
+| Select the optional SOCKS5 feed | `--source proxifly-socks5` |
 | Select by reported country code | `--country DE` |
 | Read your own list or standard input | `--input list.txt` or `--input -` |
 | Set parallel checks and per-proxy deadline | `--workers 8 --timeout 4` |
@@ -21,7 +22,7 @@ The default budget is 20 distinct candidates. Filtering and deduplication happen
 
 For a trusted list, use one `IPv4:port` or `http://IPv4:port` per line for HTTP. Prefix SOCKS5 entries with `socks5h://` or `socks5://`. Both send the destination hostname through the proxy. The same IP and port can be checked once per protocol. Hostnames, credentials, SOCKS4, IPv6 and malformed rows are skipped in lists. Use a gateway preset for credentials or a hostname.
 
-Explicit input can include loopback or local addresses. Public feeds stay HTTP-only and cannot direct checks to local or private addresses. Link-local addresses are always excluded. A SOCKS5 entry in a list checks general HTTPS reachability. Use the `tor` or `mullvad` preset to verify network membership.
+Explicit input can include loopback or local addresses. Public feeds cannot direct checks to local or private addresses. Link-local addresses are always excluded. A SOCKS5 entry in a list checks general HTTPS reachability. Use the `tor` or `mullvad` preset to verify network membership.
 
 ## Understand the results
 
@@ -187,6 +188,18 @@ if report.error:
 
 On total failure, discovery preserves the list format and reports the reason on standard error. Gateway mode with `--format json` returns an object with `error` and `failures`. Both modes exit with code 1. Invalid configuration exits with code 2.
 
+## Proxifly
+
+[Proxifly](https://github.com/proxifly/free-proxy-list) publishes separate lists by protocol. Inspect both without connecting to any of the listed servers.
+
+```sh
+python3 -m fastProxy --check-sources --source proxifly --source proxifly-socks5
+```
+
+Use `--source proxifly` for HTTP candidates with reported country codes. Use `--source proxifly-socks5` for SOCKS5. The smaller SOCKS5 text list has no country metadata. Its entries must be public IPv4 addresses with a SOCKS5 scheme. A listed address is unverified until it passes the same SOCKS5, TLS and public exit checks as a caller-provided address.
+
+The five default feeds and `--source all` remain HTTP-only. To combine both protocols, name both feeds explicitly. In Python use `sources=["proxifly", "proxifly-socks5"]`. Each SOCKS5 result includes the `socks5h://` prefix so clients can route destination DNS through the proxy. Never send private traffic through a public proxy.
+
 ## Diagnose feed problems
 
 ```sh
@@ -200,6 +213,7 @@ These commands download feeds without contacting listed proxies. **Rows** counts
 | --- | --- | --- |
 | Default | `geonode`, `proxyscrape`, `free-proxy-list` | `monosans`, `dahono` |
 | Additional feeds | `proxifly`, `spys` | `iplocate`, `speedx`, `proxyspace`, `openproxylist`, `roosterkid` |
+| Explicit SOCKS5 feed | — | `proxifly-socks5` |
 
 Country filtering skips address-only feeds. Each feed has a six-second timeout and a 2 MiB body limit. Slow headers or body bytes cannot keep the connection open indefinitely. OS DNS resolution and multiple connection attempts can extend the initial connection time. See the [registry and parsers](fastProxy/proxy_sources/feeds.py) for the exact HTTPS URLs.
 

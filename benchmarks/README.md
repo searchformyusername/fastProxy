@@ -140,3 +140,9 @@ On December 17, 2026, I ran the same loopback benchmark against the `v2.0.0` tag
 | Peak process memory at import | 27.3 MiB | 27.5 MiB |
 
 The eight-worker difference was smaller than the run-to-run variation. The single-worker run took 1.5% longer. These numbers describe the default one-check path only. Selecting `--checks 2` adds a second connection for each candidate that passes the first check.
+
+## Proxifly SOCKS5 feed in 2.4
+
+On December 17, 2026 the [text list](https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt) and [JSON list](https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.json) contained the same 7,011 URLs in the same order. Text took 199,152 bytes versus 1,876,834 bytes for JSON, a reduction of 89.4% in uncompressed response size. Text omits country and anonymity fields. Both lists change over time.
+
+On CPython 3.14.11, extracting the first 20 URLs took 0.004 ms from text and 6.04 ms from JSON. These medians use three warm-ups and 21 runs of `list(islice(plain_rows(text), 20))` and `[row["proxy"] for row in json.loads(payload)[:20]]`. They exclude downloads, address validation and connection tests. They measure parsing only.

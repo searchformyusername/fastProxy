@@ -4,7 +4,7 @@
   <img src="https://user-images.githubusercontent.com/41824020/80387953-e7147080-88c6-11ea-9c35-4fd083f47ec4.jpg" width="600" alt="World map with a blurred IP address, a padlock and two security cameras">
 </p>
 
-Find HTTP proxies, verify SOCKS5 and Tor connections, or choose a healthy gateway from your providers. One Python API and CLI, with no runtime dependencies.
+Find HTTP and SOCKS5 proxies, verify Tor connections, or choose a healthy gateway from your providers. One Python API and CLI, with no runtime dependencies.
 
 ## Quick start
 
@@ -24,11 +24,14 @@ This checks up to 20 candidates from five free feeds in parallel against [ipify]
 
 ```sh
 python3 -m fastProxy --check-sources
+python3 -m fastProxy --check-sources --source proxifly --source proxifly-socks5
 python3 -m fastProxy --country US --limit 40 --top 5 -o results.csv
 python3 -m fastProxy --input proxies.txt --checks 2 --format json
 ```
 
-`--check-sources` checks all 12 feeds without contacting listed proxies. In a trusted file, use one `IPv4:port` or `socks5h://IPv4:port` per line. With `--checks 2`, each proxy must pass twice on separate connections.
+`--check-sources` checks all 13 feeds without contacting listed proxies. [Proxifly](https://github.com/proxifly/free-proxy-list) provides the optional `proxifly` HTTP and `proxifly-socks5` feeds. Select SOCKS5 explicitly. The default and `--source all` searches stay HTTP-only.
+
+In a trusted file, use one `IPv4:port` or `socks5h://IPv4:port` per line. With `--checks 2`, each proxy must pass twice on separate connections.
 
 ## Tor and SOCKS5
 

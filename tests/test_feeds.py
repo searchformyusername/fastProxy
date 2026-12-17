@@ -76,9 +76,12 @@ SAMPLES = {
 def test_every_source_parses(name, monkeypatch):
     source = SOURCES[name]
     assert source.url.startswith("https://")
-    monkeypatch.setattr(manager, "_download", lambda url, context: SAMPLES[source.parse])
+    socks = name == "proxifly-socks5"
+    text = "socks5://8.8.8.8:8080" if socks else SAMPLES[source.parse]
+    monkeypatch.setattr(manager, "_download", lambda url, context: text)
     rows = ProxySourceManager(name).fetch_all()
-    row = next(item for item in rows if item["proxy"] == "8.8.8.8:8080")
+    expected = "socks5h://8.8.8.8:8080" if socks else "8.8.8.8:8080"
+    row = next(item for item in rows if item["proxy"] == expected)
     assert row["source"] == name
     assert row["port"] == "8080"
     assert row["code"] == ("" if source.parse == str.splitlines else "US")
@@ -229,7 +232,8 @@ def test_download_bounds_and_no_redirects(monkeypatch, status, body, error):
 
 def test_source_selection():
     assert set(DEFAULT_SOURCES) <= SOURCES.keys()
-    assert tuple(SOURCES) == ProxySourceManager("all").sources
+    assert "proxifly-socks5" not in DEFAULT_SOURCES
+    assert tuple(n for n in SOURCES if n != "proxifly-socks5") == ProxySourceManager("all").sources
     with pytest.raises(ValueError):
         ProxySourceManager("typo")
     with pytest.raises(ValueError):
@@ -418,3 +422,37 @@ def test_html_rows_can_span_chunks_and_small_samples_stop_early(monkeypatch):
     all_rows = collector.fetch_all(None)
     assert first == all_rows[:1] and len(all_rows) == 2
     assert sum(chunks) == len(text)
+
+
+@pytest.mark.parametrize("limit", [None, 1, 20])
+def test_proxifly_socks_isolation_and_deduplication(limit, monkeypatch):
+    text = """http://8.8.4.4:1080
+8.8.4.4:1080
+socks4://8.8.4.4:1080
+socks5://user:pass@8.8.4.4:1080
+socks5://127.0.0.1:8888
+socks5://169.254.169.254:8080
+socks5h://10.0.0.1:80
+socks5://8.8.8.8:0
+socks5://8.8.8.8:1080
+socks5h://8.8.8.8:1080
+"""
+    monkeypatch.setattr(manager, "_download", lambda *_: text)
+    collector = ProxySourceManager("proxifly-socks5")
+    rows = collector.fetch_all(limit)
+    assert [r["proxy"] for r in rows] == ["socks5h://8.8.8.8:1080"]
+    with pytest.raises(ValueError, match="no country data"):
+        collector.fetch_all(country="US")
+
+
+def test_proxifly_both_protocols_same_address(monkeypatch):
+    def download(url, context):
+        if url.endswith("/http/data.json"):
+            return FLY
+        assert url.endswith("/socks5/data.txt")
+        return "socks5://8.8.8.8:8080"
+
+    monkeypatch.setattr(manager, "_download", download)
+    collector = ProxySourceManager(["proxifly", "proxifly-socks5"])
+    assert [r["proxy"] for r in collector.fetch_all()] == ["8.8.8.8:8080", "socks5h://8.8.8.8:8080"]
+    assert [r["source"] for r in collector.fetch_all(country="US")] == ["proxifly"]

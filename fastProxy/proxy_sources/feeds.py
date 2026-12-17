@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from typing import Callable
 
 from ..defaults import DEFAULT_SOURCES as DEFAULT_SOURCES
+from ..defaults import PROXIFLY_SOCKS
 
 
 def plain_rows(text: str):
@@ -160,6 +161,7 @@ SOURCES = {
     "proxifly": Source(
         RAW + "proxifly/free-proxy-list/main/proxies/protocols/http/data.json", proxifly
     ),
+    PROXIFLY_SOCKS: Source(RAW + "proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt"),
     "iplocate": Source(RAW + "iplocate/free-proxy-list/main/protocols/http.txt"),
     "speedx": Source(RAW + "TheSpeedX/PROXY-List/master/http.txt"),
     "spys": Source("https://spys.me/proxy.txt", spys),

@@ -7,6 +7,8 @@ import socket
 from collections.abc import Iterable, Iterator, Mapping
 from ipaddress import IPv4Address
 
+from .defaults import PROXIFLY_SOCKS
+
 # Accept canonical decimal octets only, even on platforms with permissive inet_pton.
 _OCTET = r"(?:0|[1-9][0-9]{0,2})"
 _ADDRESS = rf"({_OCTET}(?:\.{_OCTET}){{3}}):([0-9]{{1,5}})"
@@ -40,15 +42,14 @@ def normalize(row, source: str, *, requested=None, seen=None) -> dict | None:
         return None
 
     raw = raw.strip()
-    match = ENDPOINT.fullmatch(raw)
-    socks = False
-    if not match:
-        if source != "input":
-            return None
+    # Bind a public feed to its registered protocol. Only trusted input may mix.
+    socks = source == PROXIFLY_SOCKS
+    match = (_SOCKS_ENDPOINT if socks else ENDPOINT).fullmatch(raw)
+    if not match and source == "input":
         match = _SOCKS_ENDPOINT.fullmatch(raw)
-        if not match:
-            return None
         socks = True
+    if not match:
+        return None
     host = match[1]
     port = int(match[2])
     if not 1 <= port <= 65535:
