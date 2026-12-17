@@ -1,0 +1,43 @@
+name: Publish a GitHub release to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag, e.g. v2.1.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: pypi
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/fastProxy/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify the release files and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          version="${TAG#v}"
+          wheel="fastproxy-$version-py3-none-any.whl"
+          archive="fastproxy-$version.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$wheel" --pattern "$archive" --pattern SHA256SUMS
+          sha256sum "$wheel" "$archive" | sort > actual
+          sort SHA256SUMS | diff - actual
+          mkdir dist
+          mv "$wheel" "$archive" dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
