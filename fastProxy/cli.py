@@ -18,7 +18,8 @@ from .output import save_rows, write_rows
 def _parser():
     parser = argparse.ArgumentParser(
         prog="fastproxy",
-        description="Find HTTP proxies or choose a configured gateway with verified HTTPS.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Find HTTP proxies or verify a configured HTTP or SOCKS5 gateway.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -33,7 +34,7 @@ def _parser():
         "--input",
         "-i",
         metavar="FILE",
-        help="read trusted IP:port lines instead of feeds (- for stdin)",
+        help="read trusted IP:port or socks5h://IP:port lines (- for stdin)",
     )
     group.add_argument(
         "--provider",
@@ -41,6 +42,17 @@ def _parser():
         metavar="NAME",
         help="check configured gateways in order, stopping at first success: "
         + ", ".join(PROVIDERS),
+    )
+    parser.add_argument(
+        "--protocol",
+        choices=("http", "socks5"),
+        help="gateway protocol (default: socks5 for Tor and Mullvad, http otherwise)",
+    )
+    parser.add_argument(
+        "--list-providers",
+        action="version",
+        version="\n".join(f"{name:14} {', '.join(options)}" for name, options in PROVIDERS.items()),
+        help="list provider names and supported protocols without connecting",
     )
     parser.add_argument(
         "--checks",
@@ -126,10 +138,13 @@ def _gateway(parser, args):
         or args.workers is not None
         or args.format == "csv"
     ):
-        parser.error("--provider only supports --checks, --timeout and --format text or json")
+        parser.error(
+            "--provider only supports --protocol, --checks, --timeout and --format text or json"
+        )
     try:
         route = select_gateway(
             *args.provider,
+            protocol=args.protocol,
             checks=args.checks or 1,
             timeout=REQUEST_TIMEOUT if args.timeout is None else args.timeout,
         )
@@ -162,6 +177,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.provider:
         return _gateway(parser, args)
+    if args.protocol is not None:
+        parser.error("--protocol requires --provider. Use socks5h:// in an input file.")
     sources = args.source
     if sources:
         from .proxy_sources import SOURCES

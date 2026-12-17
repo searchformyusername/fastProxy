@@ -1,5 +1,19 @@
 # Measuring fastProxy
 
+## HTTP performance after adding SOCKS5
+
+I ran [compare.py](compare.py) against v2.2.0 and 2.3.0 on macOS arm64 with CPython 3.14.11. The table shows medians of nine runs with the same local servers or generated feed in both versions.
+
+| Workload | 2.2.0 | 2.3.0 |
+| --- | ---: | ---: |
+| 20 proxies with 25 ms delay, default workers | 35.28 ms | 35.11 ms |
+| 32 TLS successes, eight workers | 10.06 ms | 10.50 ms |
+| 32 TLS successes with 25 ms delay, eight workers | 119.43 ms | 119.63 ms |
+| Peak Python allocations for that delayed batch | 127.9 KiB | 122.8 KiB |
+| Parse 12,000 text entries | 39.23 ms | 39.42 ms |
+
+The largest wall-time change here was 0.44 ms slower for 32 local TLS checks. These measurements cover the existing HTTP path. Latency through a live SOCKS5 gateway or Tor circuit depends on the route.
+
 ## 2.2 versus 2.1
 
 On December 17, 2026, I compared the 2.2 checkout with [v2.1.0](https://github.com/searchformyusername/fastProxy/releases/tag/v2.1.0) on macOS arm64 with CPython 3.14.11. These are local measurements. Network delay, failure rates and feed availability will vary in production.

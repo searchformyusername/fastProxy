@@ -9,6 +9,8 @@ from fastProxy.gateway import PROVIDERS, Gateway
 
 @pytest.fixture(autouse=True)
 def clear_settings(monkeypatch):
+    for field in ("TOR_SOCKS_PORT", "FIXIE_URL", "QUOTAGUARDSTATIC_URL"):
+        monkeypatch.delenv(field, raising=False)
     for provider in PROVIDERS:
         prefix = "FASTPROXY" if provider == "custom" else provider.upper()
         for field in ("HOST", "PORT", "USERNAME", "PASSWORD"):
@@ -73,7 +75,9 @@ def test_gateway_cannot_be_retargeted_after_selection():
     assert gateway.as_requests()["https"].endswith("@proxy.test:80")
 
 
-@pytest.mark.parametrize("name", [*PROVIDERS, "unknown", None])
+@pytest.mark.parametrize(
+    "name", [*(name for name in PROVIDERS if name not in ("tor", "mullvad")), "unknown", None]
+)
 def test_unconfigured_provider_never_uses_ambient_proxy(monkeypatch, name):
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:8181")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8181")
@@ -138,3 +142,93 @@ def test_reject_malformed_values_without_disclosure(options):
     with pytest.raises(ValueError) as caught:
         Gateway("proxy.test", 80, **options)
     assert "secret" not in repr(caught.value)
+
+
+@pytest.mark.parametrize(
+    "name,host,http,socks",
+    [
+        ("iproyal", "geo.iproyal.com", 12321, 32325),
+        ("proxyfield", "gate.proxyfield.io", 7000, 7000),
+        ("oxylabs", "pr.oxylabs.io", 7777, 7777),
+        ("webshare", "webshare.example", 9012, 9012),
+        ("decodo", "gate.decodo.com", 7000, 7000),
+        ("rayobyte", "us-east.gw.rayobyte.com", 8000, 1080),
+    ],
+)
+def test_protocol_specific_settings(monkeypatch, name, host, http, socks):
+    prefix = name.upper()
+    monkeypatch.setenv("WEBSHARE_HOST", "webshare.example")
+    monkeypatch.setenv("WEBSHARE_PORT", "9012")
+    monkeypatch.setenv(prefix + "_USERNAME", "alice")
+    monkeypatch.setenv(prefix + "_PASSWORD", "p@ss")
+    gateway = Gateway.from_env(name)
+    assert gateway.as_requests()["http"] == f"http://alice:p%40ss@{host}:{http}"
+    gateway = Gateway.from_env(name, protocol="socks5")
+    assert gateway.protocol == "socks5"
+    assert gateway.as_requests()["https"] == f"socks5h://alice:p%40ss@{host}:{socks}"
+    assert gateway.authorization() == b""
+    assert "alice" not in repr(gateway)
+
+
+def test_tor_and_mullvad_ignore_ambient_credentials(monkeypatch):
+    for name, addr in (("tor", "127.0.0.1:9050"), ("mullvad", "10.64.0.1:1080")):
+        monkeypatch.setenv(name.upper() + "_HOST", "elsewhere.example")
+        monkeypatch.setenv(name.upper() + "_USERNAME", "unused")
+        assert Gateway.from_env(name).as_requests()["https"] == "socks5h://" + addr
+        with pytest.raises(ValueError):
+            Gateway.from_env(name, protocol="http")
+    monkeypatch.setenv("TOR_SOCKS_PORT", "9150")
+    assert Gateway.from_env("tor").port == 9150
+    monkeypatch.setenv("TOR_SOCKS_PORT", "bogus")
+    with pytest.raises(ValueError):
+        Gateway.from_env("tor")
+
+
+@pytest.mark.parametrize(
+    "provider,key", [("fixie", "FIXIE_URL"), ("quotaguard", "QUOTAGUARDSTATIC_URL")]
+)
+def test_authenticated_url_environment(monkeypatch, provider, key):
+    url = "http://alice:s%2Fcr%40t@corp.example:9293"
+    monkeypatch.setenv(key, url)
+    gw = Gateway.from_env(provider)
+    assert gw.as_requests()["https"] == url
+    assert gw.authorization() == b"Basic " + b64encode(b"alice:s/cr@t")
+    assert "alice" not in repr(gw)
+    with pytest.raises(ValueError):
+        Gateway.from_env(provider, protocol="socks5")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://x:secret@corp.example",
+        "http://x:secret@corp.example:443/?foo",
+        "http://x:secret@corp.example:443/hello",
+        "http://x:secret@corp.example:443#frag",
+        "http://x:secret@corp.example:65536",
+        "http://x:secret@corp.example:bad",
+        "http://x:secret@corp.example:80@another:88",
+        "http://x:secret%aZ@corp.example:80",
+        "http://x:secret%ff@corp.example:80",
+        "http://x:secret\n@corp.example:80",
+        "socks5://x:secret@corp.example:80",
+        "http://secret@corp.example:80",
+        "http://x:secret@[::1:80",
+    ],
+)
+def test_unsafe_provider_url_errors_are_redacted(monkeypatch, value):
+    monkeypatch.setenv("FIXIE_URL", value)
+    with pytest.raises(ValueError) as error:
+        Gateway.from_env("fixie")
+    assert "secret" not in str(error.value)
+
+
+def test_socks_lengths_are_measured_in_bytes():
+    gw = Gateway("proxy.test", 1080, protocol="socks5", username="u" * 255, password="é")
+    assert gw._socks_auth() == b"\x01\xff" + b"u" * 255 + b"\x02\xc3\xa9"
+    with pytest.raises(ValueError, match="255 bytes"):
+        Gateway("proxy.test", 1080, protocol="socks5", username="x", password="é" * 128)
+    with pytest.raises(ValueError, match="protocol"):
+        Gateway("proxy.test", 1080, protocol="ftp")
+    with pytest.raises(ValueError, match="require socks5"):
+        Gateway("proxy.test", 1080, name="tor")

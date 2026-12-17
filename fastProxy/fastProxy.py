@@ -37,7 +37,11 @@ def _rank(row):
 
 
 def _check(row: dict, timeout: float, context: ssl.SSLContext) -> dict:
-    _, elapsed = verify(row["ip"], int(row["port"]), timeout, context)
+    endpoint = row["ip"], int(row["port"]), timeout, context
+    if row["proxy"].startswith("socks5h://"):
+        _, elapsed = verify(*endpoint, protocol="socks5")
+    else:
+        _, elapsed = verify(*endpoint)
     return {**row, "type": "https", "latency_ms": elapsed}
 
 
