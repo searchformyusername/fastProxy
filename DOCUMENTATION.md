@@ -12,11 +12,11 @@ Run `python3 -m fastProxy` from the clone. Installing with `python3 -m pip insta
 | Include every available feed | `--source all` |
 | Select by reported country code | `--country DE` |
 | Read your own list or standard input | `--input list.txt` or `--input -` |
-| Set parallel checks and socket timeout | `--workers 8 --timeout 4` |
+| Set parallel checks and per-proxy deadline | `--workers 8 --timeout 4` |
 | Send JSON to a pipeline | `--format json` |
 | Replace a file with this run's results | `-o results.csv`, `-o results.json` or `-o results.txt` |
 
-The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Allow up to 64 workers. The timeout is in seconds per blocking socket operation, so a whole run can take longer.
+The default budget is 20 distinct candidates. Filtering and deduplication happen before the limit. Each source contributes in turn. The fastest results are chosen after all selected checks finish. Allow up to 64 workers. The timeout covers each proxy’s entire check, including TCP, CONNECT, TLS and the echo response. The whole run can take longer when there are several rounds of checks.
 
 The CLI accepts one IPv4 address and port per line, with an optional `http://` prefix. It skips invalid entries, hostnames, credentials, IPv6 and SOCKS. Use a trusted file because explicit input can include local addresses. Public feeds cannot direct checks to local or private addresses. Link-local addresses are always excluded.
 
@@ -83,7 +83,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Inside a running event loop, call `await fetch_proxies_async(...)` directly. It uses [asyncio.to_thread](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) to run the same bounded checker off the event loop. Each call has its own worker limit, so prefer one call for a list of addresses. Cancellation stops dispatching new checks. In-flight network operations can finish under their socket timeouts and writes already started can complete.
+Inside a running event loop, call `await fetch_proxies_async(...)` directly. It uses [asyncio.to_thread](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) to run the same bounded checker off the event loop. Each call has its own worker limit, so prefer one call for a list of addresses. Cancellation stops dispatching new checks. In-flight network operations can finish under their configured timeouts and writes already started can complete.
 
 ## Development
 

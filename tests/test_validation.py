@@ -269,3 +269,30 @@ def test_async_concurrent_calls_keep_results_separate(monkeypatch):
 
     first, second = asyncio.run(both())
     assert [(row["port"], row["latency_ms"]) for row in first + second] == [("1", 1), ("2", 2)]
+
+
+def test_slow_connect_bytes_cannot_extend_check_deadline():
+    """Each byte arrives before the idle timeout, but the check must still end."""
+    import time
+
+    class SlowProxy(StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(2)
+            while self.rfile.readline().strip():
+                pass
+            for byte in b"HTTP/1.1 200 Connection established\r\n\r\n":
+                try:
+                    self.connection.sendall(bytes([byte]))
+                except OSError:
+                    break
+                time.sleep(0.05)
+
+    with TCPServer(("127.0.0.1", 0), SlowProxy) as server:
+        server.timeout = 3
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        start = time.monotonic()
+        assert fetch_proxies(proxies=[f"127.0.0.1:{server.server_address[1]}"], t=0.2) == []
+        elapsed = time.monotonic() - start
+        worker.join(4)
+        assert elapsed < 1.0

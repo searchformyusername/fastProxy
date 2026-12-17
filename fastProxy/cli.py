@@ -65,7 +65,7 @@ def _parser():
         "--timeout",
         "--t",
         type=float,
-        help=f"socket timeout per check in seconds (default: {REQUEST_TIMEOUT})",
+        help=f"deadline per check in seconds (default: {REQUEST_TIMEOUT})",
     )
     parser.add_argument(
         "-o",

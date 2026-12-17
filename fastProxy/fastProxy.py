@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import ssl
 import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import closing
-from http.client import HTTPException, HTTPSConnection
+from contextlib import contextmanager, suppress
+from http.client import HTTPException, HTTPResponse
 from ipaddress import ip_address
 from itertools import islice
-from threading import Event
+from threading import Event, Timer
 from time import perf_counter
 
 from .candidates import candidates, country_code
@@ -25,27 +26,60 @@ CHECK_HOST = "api.ipify.org"
 logger = logging.getLogger(__name__)
 
 
+CONNECT = f"CONNECT {CHECK_HOST}:443 HTTP/1.1\r\nHost: {CHECK_HOST}:443\r\n\r\n".encode()
+GET_IP = f"GET /?format=json HTTP/1.1\r\nHost: {CHECK_HOST}\r\nConnection: close\r\n\r\n".encode()
+
+
+@contextmanager
+def _deadline(sock, end):
+    # A socket timeout alone resets on each read. A duplicate lets us interrupt
+    # the same connection even after wrap_socket takes ownership of the original.
+    with sock.dup() as guard:
+
+        def interrupt():
+            with suppress(OSError):
+                guard.shutdown(socket.SHUT_RDWR)
+
+        timer = Timer(max(0, end - perf_counter()), interrupt)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+
+
+def _probe(sock, context):
+    sock.sendall(CONNECT)
+    with HTTPResponse(sock, method="CONNECT") as tunnel:
+        tunnel.begin()
+        if tunnel.status != 200:
+            return False
+
+    with context.wrap_socket(sock, server_hostname=CHECK_HOST) as tls:
+        tls.sendall(GET_IP)
+        with HTTPResponse(tls) as response:
+            response.begin()
+            if response.status != 200:
+                return False
+            body = response.read(257)
+            if len(body) > 256:
+                return False
+            echo = json.loads(body)
+            if not isinstance(echo, dict) or not isinstance(echo.get("ip"), str):
+                return False
+            ip_address(echo["ip"])
+            return True
+
+
 def _check(row: dict, timeout: float, context: ssl.SSLContext) -> dict | None:
     start = perf_counter()
+    end = start + timeout
     try:
-        with closing(
-            HTTPSConnection(row["ip"], int(row["port"]), timeout=timeout, context=context)
-        ) as conn:
-            # TLS is negotiated with the echo service *inside* the HTTP proxy's tunnel.
-            conn.set_tunnel(CHECK_HOST, 443, headers={"Host": CHECK_HOST + ":443"})
-            conn.request(
-                "GET", "/?format=json", headers={"Host": CHECK_HOST, "Connection": "close"}
-            )
-            with conn.getresponse() as response:
-                if response.status != 200:
+        with socket.create_connection((row["ip"], int(row["port"])), timeout=timeout) as sock:
+            with _deadline(sock, end):
+                if not _probe(sock, context) or perf_counter() > end:
                     return None
-                body = response.read(257)
-                if len(body) > 256:
-                    return None
-                echo = json.loads(body)
-                if not isinstance(echo, dict) or not isinstance(echo.get("ip"), str):
-                    return None
-                ip_address(echo["ip"])
     except (HTTPException, OSError, ValueError) as exc:
         logger.debug("Check failed for %s: %s", row["proxy"], type(exc).__name__)
         return None
@@ -86,7 +120,7 @@ def fetch_proxies(
 ) -> list[dict]:
     """Check up to max_proxies unique candidates, then return the fastest top successes.
 
-    c sets concurrent workers, t sets the socket timeout in seconds. With explicit
+    c sets concurrent workers, t sets the per-proxy deadline in seconds. With explicit
     proxies (IP:port strings or mappings), no feeds are contacted. g exports working
     proxies and a exports all selected candidates before validation.
     """
