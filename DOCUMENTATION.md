@@ -278,3 +278,13 @@ docker run --rm --network none fastproxy:test
 The runtime container runs as a non-root user. Redirect output on the host to persist results, for example `docker run --rm fastproxy --format json > results.json`. Use `docker run --rm -i fastproxy --input - < proxies.txt` to pass a trusted list.
 
 When adding a feed, add a parser sample to [the feed tests](tests/test_feeds.py), check the feed with `--check-sources` and compare its overlap. Keep live checks separate from CI. See [the benchmark](benchmarks/README.md) for performance comparisons.
+
+## JavaScript reports
+
+`fastproxy.js` works as an ES module in modern browsers and Node.js 24. Copy it into your own site or use the [pinned CDN example](README.md#javascript-in-the-browser). Supply an absolute URL in Node. Cross-origin report servers must allow your origin with CORS and expose any rate-limit headers.
+
+- `fetchProxies(url, { signal })` reads a JSON array produced by the discovery CLI. It returns `proxy`, `protocol`, `latency_ms`, `source` and `code`. Invalid rows are skipped. An empty array is valid. Gateway credentials and private reports belong on your server.
+- HTTP failures reject with `status` and `retryAt`. The module never retries on its own. Network errors and cancellation propagate to the caller.
+- `retryAt(response)` works on any Fetch response. It returns a Unix timestamp in milliseconds for HTTP 429 or a 403 with a quota signal, otherwise `null`. It honors `Retry-After` and an exhausted `X-RateLimit-Reset` window, using the later time if both are present. Without a usable time it defaults to one minute.
+
+Run `node --test tests/browser.test.mjs` to test the module offline.
