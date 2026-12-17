@@ -54,6 +54,27 @@ for row in fetch_proxies(top=3):
 
 Install from the clone with `python3 -m pip install .` to use the `fastproxy` command anywhere. Async applications can use `await fetch_proxies_async(top=3)`.
 
+## JavaScript in the browser
+
+Generate a report on a trusted server and serve it as `/proxies.json`. Only publish addresses you intend to share.
+
+```sh
+python3 -m fastProxy --top 5 --format json -o public/proxies.json
+```
+
+Import the [standalone module](fastproxy.js) from a pinned GitHub commit via jsDelivr. No npm install is needed.
+
+```html
+<script type="module">
+  import { fetchProxies } from "https://cdn.jsdelivr.net/gh/searchformyusername/fastProxy@1b9b56f5d50c033d5c6999e672dc62222db4082b/fastproxy.js"
+
+  const rows = await fetchProxies("/proxies.json")
+  console.table(rows)
+</script>
+```
+
+Python verifies the connections. JavaScript reads the report without cookies and returns one result per address, fastest first. Browser Fetch has no per-request HTTP or SOCKS proxy setting. Use the [JavaScript API](DOCUMENTATION.md#javascript-reports) for cancellation and retry timing.
+
 ## Bring your own gateway
 
 [Webshare](https://www.webshare.io/) and [Fixie](https://elements.heroku.com/addons/fixie) have free tiers. Paid options include [ProxyField](https://proxyfield.io/pricing), Decodo, IPRoyal and Oxylabs. You can also use your own HTTP or SOCKS5 gateway.
