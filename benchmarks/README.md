@@ -1,0 +1,39 @@
+# Measuring fastProxy
+
+Measured December 17, 2026 on macOS arm64 with CPython 3.14.11. The baseline is the source tree at [55cf238](https://github.com/searchformyusername/fastProxy/commit/55cf238dd20a45219f1aa7303f8095bbfad869d3). Its wheel omitted the source subpackage and failed to import.
+
+| Measurement | Baseline | 2.0 |
+| --- | ---: | ---: |
+| 32 local checks, 1 worker | 958 ms | 972 ms |
+| 32 local checks, 8 workers | 960 ms | 123 ms |
+| Import time | 139.3 ms | 30.3 ms |
+| Peak process memory at import | 43.4 MiB | 27.3 MiB |
+| Required third-party packages, including transitive dependencies | 18 | 0 |
+
+The eight-worker run finished **7.8× faster**. The baseline started one thread and waited for it before starting the next. With one worker the new version took slightly longer. It verifies a TLS certificate and parses an IP response, while the old version accepted a plain HTTP 200 for these inputs.
+
+The [benchmark](benchmark.py) starts 32 loopback servers, each with a 25 ms response delay. Both implementations must return all 32 distinct addresses. The new implementation uses CONNECT and a temporary test certificate. Each timing is the median of five runs after a warm-up. Feed downloads, terminal logging and CSV output are excluded. Import figures use 11 fresh processes and the OS peak resident set size. macOS reports bytes and Linux reports KiB. Import memory includes the interpreter.
+
+## Repeat the comparison
+
+From the repository root, use a POSIX shell and the same Python version for both environments.
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/original"
+git archive 55cf238 | tar -xf - -C "$work/original"
+python3 -m venv "$work/old"
+python3 -m venv "$work/new"
+"$work/old/bin/python" -m pip install -r "$work/original/requirements.txt"
+"$work/new/bin/python" -m pip install ".[dev]"
+"$work/new/bin/python" benchmarks/benchmark.py "$work/original" "$work/old/bin/python"
+"$work/new/bin/python" benchmarks/benchmark.py "$PWD" "$work/new/bin/python"
+```
+
+The dependency count comes from installing each wheel in a separate clean environment and counting distributions other than fastProxy and environment tools. It excludes optional development dependencies.
+
+## Live observations
+
+On December 17, both original adapters produced zero rows. The HTML feed had combined IP and port in one cell, and the old GeoNode query returned an empty list. The new `--check-sources` run found 11,467 distinct candidates across 12 feeds on macOS. A separate Docker run found 11,504.
+
+A default check sampled 20 candidates from five feeds and verified 8 in 9.83 seconds. Eight timed out, two had connection errors and two had TLS errors. These snapshots depend on network conditions and the lists at the time. The repeatable speed comparison above uses only loopback servers.

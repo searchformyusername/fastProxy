@@ -1,9 +1,2 @@
-bs4
-requests
-fire
-pytest>=7.4.0
-pytest-cov>=4.1.0
-pycountry
-
-# tests
-requests_mock
+# Compatibility for source installs. Development tools live in .[dev].
+.

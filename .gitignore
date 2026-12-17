@@ -109,3 +109,5 @@ all_proxies.csv
 .vscode
 
 *working_proxies.csv
+.ruff_cache/
+proxy_list/

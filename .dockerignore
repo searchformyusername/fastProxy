@@ -1,0 +1,10 @@
+*
+!fastProxy/
+!fastProxy/**/*.py
+!tests/
+!tests/**/*.py
+!pyproject.toml
+!cli.py
+!README.md
+!LICENSE
+**/__pycache__/

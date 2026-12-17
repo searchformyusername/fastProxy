@@ -1,243 +1,122 @@
-import fire
-import requests
-import threading
-from queue import Queue
-import csv
-import os
-from .logger import logger
-from datetime import datetime
-from .proxy_sources.manager import ProxySourceManager
+"""Synchronous API. Each call owns its workers, TLS context and results."""
 
-# Constants
-HTTP_URL = 'http://httpbin.org/ip'
-HTTPS_URL = 'https://httpbin.org/ip'
+from __future__ import annotations
 
-# Global variables for configuration
-THREAD_COUNT = 10  # Reduced for testing
-REQUEST_TIMEOUT = 15  # Increased for testing
-GENERATE_CSV = True
-ALL_PROXIES = False
-WORKING_PROXIES = []
+import json
+import logging
+import ssl
+import sys
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing
+from http.client import HTTPException, HTTPSConnection
+from ipaddress import ip_address
+from itertools import islice
+from time import perf_counter
 
-# Global queue for storing working proxies with metadata
-alive_queue = Queue()
+from .candidates import candidates, country_code
+from .output import save_rows, write_rows
+from .proxy_sources import ProxySourceManager
 
-def alter_globals(c=None, t=None, g=None, a=None):
-    """Alter global variables based on parameters"""
-    # Get module reference
-    import sys
-    module = sys.modules['fastProxy.fastProxy']
+THREAD_COUNT = 8
+REQUEST_TIMEOUT = 4
+DEFAULT_LIMIT = 20
+CHECK_HOST = "api.ipify.org"
+logger = logging.getLogger(__name__)
 
-    # Store current values for debugging
-    old_timeout = module.REQUEST_TIMEOUT
-    old_thread_count = module.THREAD_COUNT
 
-    # Update values if provided
-    if c is not None:
-        setattr(module, 'THREAD_COUNT', c)
-        logger.debug(f"Updated THREAD_COUNT from {old_thread_count} to {c}")
-    if t is not None:
-        setattr(module, 'REQUEST_TIMEOUT', t)
-        logger.debug(f"Updated REQUEST_TIMEOUT from {old_timeout} to {t}")
-    if g is not None:
-        setattr(module, 'GENERATE_CSV', g)
-        logger.debug(f"Updated GENERATE_CSV to {g}")
-    if a is not None:
-        setattr(module, 'ALL_PROXIES', a)
-        logger.debug(f"Updated ALL_PROXIES to {a}")
-
-class alive_ip(threading.Thread):
-    """Thread class for validating proxies"""
-
-    def __init__(self, proxy_data):
-        super().__init__(daemon=True)
-        self.proxy_data = proxy_data
-
-    def check_proxy(self):
-        """Check if a proxy is working"""
-        try:
-            proxy = self.proxy_data.get('proxy', f"{self.proxy_data['ip']}:{self.proxy_data['port']}")
-            is_https = self.proxy_data.get('is_https', self.proxy_data.get('https', False))
-            country = self.proxy_data.get('country', '')
-            anonymity = self.proxy_data.get('anonymity', 'unknown')
-            if not anonymity.endswith(' proxy'):
-                anonymity += ' proxy'
-
-            # Test HTTPS proxy first if supported
-            if is_https:
-                try:
-                    proxies = {
-                        'https': f'https://{proxy}'
-                    }
-                    response = requests.get(
-                        HTTPS_URL,
-                        proxies=proxies,
-                        timeout=REQUEST_TIMEOUT,
-                        verify=False  # Allow self-signed certificates
-                    )
-                    if response.status_code == 200:
-                        logger.debug(f"Working HTTPS proxy found: {proxy}")
-                        proxy_info = {
-                            'proxy': proxy,
-                            'type': 'https',
-                            'country': country,
-                            'anonymity': anonymity
-                        }
-                        alive_queue.put(proxy_info)
-                        return True
-                except requests.exceptions.RequestException as e:
-                    logger.debug(f"HTTPS proxy failed: {proxy} - {e.__class__.__name__}: {str(e)}")
-
-            # Test HTTP proxy if HTTPS failed or not supported
-            try:
-                proxies = {
-                    'http': f'http://{proxy}',
-                    'https': None  # Don't use HTTPS for HTTP test
-                }
-                response = requests.get(
-                    HTTP_URL,
-                    proxies=proxies,
-                    timeout=REQUEST_TIMEOUT,
-                    verify=False  # Allow self-signed certificates
-                )
-                if response.status_code == 200:
-                    logger.debug(f"Working HTTP proxy found: {proxy}")
-                    proxy_info = {
-                        'proxy': proxy,
-                        'type': 'http',
-                        'country': country,
-                        'anonymity': anonymity
-                    }
-                    alive_queue.put(proxy_info)
-                    return True
-            except requests.exceptions.RequestException as e:
-                logger.debug(f"HTTP proxy failed: {proxy} - {e.__class__.__name__}: {str(e)}")
-
-            return False
-
-        except Exception as e:
-            logger.error(f"Error validating proxy: {str(e)}")
-            return False
-
-    def run(self):
-        self.check_proxy()
-
-def fetch_proxies(c=None, t=None, g=None, a=None, proxies=None, max_proxies=None):
-    """Fetch and validate proxies"""
-    # Update global settings if provided
-    alter_globals(c=c, t=t, g=g, a=a)
-
-    logger.info("Starting proxy fetching process...")
-
-    # Get proxies from sources if not provided
-    if proxies is None:
-        manager = ProxySourceManager()
-        proxies = manager.fetch_all(max_proxies=max_proxies if max_proxies else 10)
-
-    # Validate input parameters
-    if not isinstance(max_proxies, (type(None), int)) or (isinstance(max_proxies, int) and max_proxies <= 0):
-        logger.error("Invalid max_proxies parameter")
-        return []
-
-    # Process proxies in small batches
-    batch_size = 1  # Process one at a time for testing
-    working_proxies = []
-    total_timeout = REQUEST_TIMEOUT  # Use global timeout setting
-
+def _check(row: dict, timeout: float, context: ssl.SSLContext) -> dict | None:
+    start = perf_counter()
     try:
-        # Process only up to max_proxies if specified
-        proxy_list = proxies[:max_proxies] if max_proxies else proxies
-        logger.info(f"Successfully parsed {len(proxy_list)} valid proxies")
+        with closing(
+            HTTPSConnection(row["ip"], int(row["port"]), timeout=timeout, context=context)
+        ) as conn:
+            # TLS is negotiated with the echo service *inside* the HTTP proxy's tunnel.
+            conn.set_tunnel(CHECK_HOST, 443, headers={"Host": CHECK_HOST + ":443"})
+            conn.request(
+                "GET", "/?format=json", headers={"Host": CHECK_HOST, "Connection": "close"}
+            )
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    return None
+                body = response.read(257)
+                if len(body) > 256:
+                    return None
+                echo = json.loads(body)
+                if not isinstance(echo, dict) or not isinstance(echo.get("ip"), str):
+                    return None
+                ip_address(echo["ip"])
+    except (HTTPException, OSError, ValueError) as exc:
+        logger.debug("Check failed for %s: %s", row["proxy"], type(exc).__name__)
+        return None
+    return {**row, "type": "https", "latency_ms": round((perf_counter() - start) * 1000, 2)}
 
-        for i in range(0, len(proxy_list), batch_size):
-            batch = proxy_list[i:i+batch_size]
-            thread = None
-            logger.info(f"Processing proxy {i+1}/{len(proxy_list)}")
 
-            try:
-                # Start single thread
-                proxy = batch[0]
-                thread = alive_ip(proxy)
-                thread.daemon = True
-                thread.start()
-
-                # Wait for thread with timeout
-                thread.join(timeout=total_timeout)
-
-                # Get results from queue
-                while not alive_queue.empty():
-                    working_proxies.append(alive_queue.get_nowait())
-
-                if thread.is_alive():
-                    logger.warning(f"Proxy {i+1} timed out")
-                else:
-                    logger.info(f"Proxy {i+1} completed")
-
-            except Exception as e:
-                logger.error(f"Error processing proxy {i+1}: {str(e)}")
-                continue
-
-    except Exception as e:
-        logger.error(f"Error in fetch_proxies: {str(e)}")
-
-    # Generate CSV if enabled
-    if GENERATE_CSV and working_proxies:
-        generate_csv(working_proxies)
-
-    return working_proxies
-
-def generate_csv(working_proxies=None):
-    """Generate CSV file with working proxies"""
-    if working_proxies is None:
-        working_proxies = []
-        while not alive_queue.empty():
-            working_proxies.append(alive_queue.get())
-
-    if not working_proxies:
-        logger.warning("No working proxies to write to CSV")
+def _validate(rows, workers, timeout):
+    """Refill idle slots immediately without scheduling the whole input at once."""
+    if not rows:
         return
+    context = ssl.create_default_context()
+    remaining = iter(rows)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {pool.submit(_check, row, timeout, context) for row in islice(remaining, workers)}
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for row in islice(remaining, len(done)):
+                pending.add(pool.submit(_check, row, timeout, context))
+            for future in done:
+                result = future.result()
+                if result is not None:
+                    yield result
 
-    # Create proxy_list directory if it doesn't exist
-    os.makedirs('proxy_list', exist_ok=True)
-    csv_file = os.path.join('proxy_list', 'working_proxies.csv')
 
-    # Write to CSV file
-    try:
-        with open(csv_file, 'w', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow(['IP Address', 'Port', 'Code', 'Country', 'Anonymity', 'Google', 'Https', 'Last Checked'])
+def fetch_proxies(
+    c=None,
+    t=None,
+    g=False,
+    a=False,
+    proxies=None,
+    max_proxies=None,
+    *,
+    country=None,
+    sources=None,
+    top=None,
+) -> list[dict]:
+    """Check up to max_proxies unique candidates, then return the fastest top successes.
 
-            for proxy in working_proxies:
-                ip, port = proxy['proxy'].split(':')
-                writer.writerow([
-                    ip,
-                    port,
-                    '',  # Code (not available)
-                    proxy.get('country', ''),
-                    proxy.get('anonymity', 'unknown'),
-                    'False',  # Google (not tested)
-                    'True' if proxy.get('type') == 'https' else 'False',
-                    datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                ])
-        logger.info(f"Successfully wrote {len(working_proxies)} proxies to {csv_file}")
-    except Exception as e:
-        logger.error(f"Error writing CSV file: {str(e)}")
+    c sets concurrent workers, t sets the socket timeout in seconds. With explicit
+    proxies (IP:port strings or mappings), no feeds are contacted. g exports working
+    proxies and a exports all selected candidates before validation.
+    """
+    workers = THREAD_COUNT if c is None else c
+    timeout = REQUEST_TIMEOUT if t is None else t
+    if type(workers) is not int or not 1 <= workers <= 64:
+        raise ValueError("workers must be an integer from 1 to 64")
+    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 (exclusive) and 300 seconds")
+    for name, value in (("max_proxies", max_proxies), ("top", top)):
+        if value is not None and (type(value) is not int or not 1 <= value <= sys.maxsize):
+            raise ValueError(f"{name} must be a positive integer")
+    if country is not None:
+        country = country_code(country)
+    if proxies is None:
+        rows = ProxySourceManager(sources).fetch_all(max_proxies or DEFAULT_LIMIT, country=country)
+    else:
+        if sources is not None:
+            raise ValueError("choose either explicit proxies or sources")
+        if isinstance(proxies, str):
+            proxies = proxies.splitlines()
+        rows = list(islice(candidates(proxies, "input", country), max_proxies))
+    if a:
+        save_rows(rows, "proxy_list/all_proxies.csv", "csv")
 
-def printer(proxies):
-    """Print working proxies"""
-    print(f"\nFound {len(proxies)} working proxies:")
-    for proxy in proxies:
-        try:
-            proxy_str = proxy.get('proxy', f"{proxy.get('ip', 'unknown')}:{proxy.get('port', 'unknown')}")
-            country = proxy.get('country', 'Unknown')
-            anonymity = proxy.get('anonymity', 'unknown')
-            print(f"{proxy_str} ({country}, {anonymity})")
-        except Exception as e:
-            logger.error(f"Error printing proxy data: {str(e)}")
-            continue
+    working = sorted(
+        _validate(rows, workers, timeout), key=lambda row: (row["latency_ms"], row["proxy"])
+    )[:top]
+    if g:
+        save_rows(working, "proxy_list/working_proxies.csv", "csv")
+    return working
 
-if __name__ == '__main__':
-    fire.Fire({
-        'fetch': fetch_proxies,
-        'alter': alter_globals
-    })
+
+def printer(proxies=()):
+    """Print one usable proxy URL per line."""
+    write_rows(proxies, sys.stdout, "text")

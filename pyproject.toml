@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastProxy"
+version = "2.0.0"
+description = "Find HTTP proxies that can tunnel verified HTTPS requests"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{name = "Kush Choudhary"}]
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/searchformyusername/fastProxy"
+Issues = "https://github.com/searchformyusername/fastProxy/issues"
+
+[project.scripts]
+fastproxy = "fastProxy.cli:entrypoint"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.4",
+    "pytest-cov>=7.1",
+    "pytest-socket>=0.7",
+    "trustme>=1.2",
+    "ruff>=0.17",
+    "build>=1.2",
+]
+
+[tool.setuptools.packages.find]
+include = ["fastProxy*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--disable-socket --allow-hosts=127.0.0.1 --allow-unix-socket"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4","E7","E9","F"]
+extend-select = ["I", "UP", "B"]
