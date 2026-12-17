@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastProxy"
-version = "2.2.0"
-description = "Find HTTP proxies and select a verified gateway with HTTPS checks, ordered failover and async Python support"
+version = "2.3.0"
+description = "Verify HTTP, SOCKS5 and Tor connections with a lightweight Python API and CLI"
 readme = "PYPI.md"
-keywords = ["proxy", "http", "https", "connect", "gateway", "asyncio", "cli"]
+keywords = ["proxy", "http", "https", "connect", "gateway", "socks5", "tor", "asyncio", "cli"]
 classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
@@ -34,6 +34,7 @@ fastproxy = "fastProxy.cli:entrypoint"
 
 [project.optional-dependencies]
 dev = [
+    "requests[socks]>=2.32.5",
     "pytest>=8.4",
     "pytest-cov>=7.1",
     "pytest-socket>=0.7",

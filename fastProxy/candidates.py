@@ -9,7 +9,9 @@ from ipaddress import IPv4Address
 
 # Accept canonical decimal octets only, even on platforms with permissive inet_pton.
 _OCTET = r"(?:0|[1-9][0-9]{0,2})"
-ENDPOINT = re.compile(rf"(?:http://)?({_OCTET}(?:\.{_OCTET}){{3}}):([0-9]{{1,5}})", re.IGNORECASE)
+_ADDRESS = rf"({_OCTET}(?:\.{_OCTET}){{3}}):([0-9]{{1,5}})"
+ENDPOINT = re.compile(r"(?:http://)?" + _ADDRESS, re.IGNORECASE | re.ASCII)
+_SOCKS_ENDPOINT = re.compile(r"socks5h?://" + _ADDRESS, re.IGNORECASE | re.ASCII)
 _COUNTRY = re.compile("[a-zA-Z]{2}")
 
 
@@ -37,14 +39,21 @@ def normalize(row, source: str, *, requested=None, seen=None) -> dict | None:
     else:
         return None
 
-    match = ENDPOINT.fullmatch(raw.strip())
+    raw = raw.strip()
+    match = ENDPOINT.fullmatch(raw)
+    socks = False
     if not match:
-        return None
+        if source != "input":
+            return None
+        match = _SOCKS_ENDPOINT.fullmatch(raw)
+        if not match:
+            return None
+        socks = True
     host = match[1]
     port = int(match[2])
     if not 1 <= port <= 65535:
         return None
-    proxy = f"{host}:{port}"
+    proxy = f"socks5h://{host}:{port}" if socks else f"{host}:{port}"
     if seen is not None and proxy in seen:
         return None
 

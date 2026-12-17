@@ -1,8 +1,8 @@
-"""Discover HTTP proxies or select a verified route from trusted gateways."""
+"""Discover HTTP proxies or verify trusted HTTP, SOCKS5 and Tor routes."""
 
 from importlib import import_module as _import_module
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 _EXPORTS = {
     "Gateway": ".gateway",
     "NoGatewayAvailable": ".routing",
