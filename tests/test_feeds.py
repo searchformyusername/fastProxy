@@ -315,7 +315,7 @@ def test_trickling_tls_feed_cannot_extend_deadline(monkeypatch):
                 started.set()
                 # A complete row is already present. An interrupted read must
                 # still be reported as a timeout, even with no Content-Length.
-                for _ in range(20):
+                for _ in range(40):
                     time.sleep(0.08)
                     try:
                         tls.sendall(b" ")
@@ -326,7 +326,9 @@ def test_trickling_tls_feed_cannot_extend_deadline(monkeypatch):
         server.timeout = 3
         url = f"https://127.0.0.1:{server.server_address[1]}/"
         monkeypatch.setitem(SOURCES, "local", feeds.Source(url))
-        monkeypatch.setattr(manager, "FEED_TIMEOUT", 0.3)
+        # Leave room for the local TLS handshake on hosted Windows runners.
+        # A client using only per-read timeouts would wait at least 3.2 seconds.
+        monkeypatch.setattr(manager, "FEED_TIMEOUT", 1.2)
         worker = threading.Thread(target=server.handle_request)
         worker.start()
         try:
@@ -334,7 +336,7 @@ def test_trickling_tls_feed_cannot_extend_deadline(monkeypatch):
             assert started.is_set()
             assert result.rows == []
             assert result.error == "timeout"
-            assert result.elapsed_ms < 1200
+            assert result.elapsed_ms < 2400
         finally:
             worker.join(4)
             assert not worker.is_alive()
